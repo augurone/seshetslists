@@ -216,11 +216,8 @@ function dashboard() {
         <ul class="flex flex-wrap items-center gap-1 sm:gap-3">
           ${user?.role === 'owner' ? `<li><a class="${navItem}" href="/#owner/lists"${showingOwner ? ' aria-current="page"' : ''}>Owner</a></li>` : ''}
           ${user?.role === 'owner' ? `<li><a class="${navItem}" href="/#addresses"${showingAddresses ? ' aria-current="page"' : ''}>System Settings</a></li>` : ''}
-          <li class="flex flex-col min-w-0 max-w-full items-center gap-1 sm:gap-3">
+          <li class="flex min-w-0 max-w-full items-center gap-1 sm:gap-3">
             <button class="${quiet} shrink-0 whitespace-nowrap" type="button" id="command-logout">Sign out</button>
-             ${user ? `<p class="min-w-0 max-w-56 text-sm leading-snug wrap-anywhere text-ink sm:text-right">
-              <span class="sr-only">Signed in as </span>${escape(user.name || user.email)}
-            </p>` : ''}
           </li>
         </ul>
       </nav>
@@ -235,6 +232,7 @@ function dashboard() {
             <span class="min-w-0 truncate lg:overflow-visible lg:whitespace-normal lg:wrap-break-word">${escape(item.name)}</span>
             <span class="shrink-0 text-xs tabular-nums" aria-hidden="true">${activeCountLabel(item.active_confirmed, state.overview.active_recipient_limit)}</span>
           </a></li>`).join('')}</ul>
+      ${user ? `<span class="font-semibold text-xs leading-snug wrap-anywhere text-ink px-2">Signed in as ${escape(user.name || user.email)}</span>` : ''}
       ${state.overview.preview_mail ? '<p class="px-2 text-xs font-medium text-slate lg:mt-3">Mail preview is on</p>' : ''}
     </nav>
     <main id="main-content" tabindex="-1" class="mx-4 min-w-0 sm:mx-8 lg:col-start-4 lg:row-start-2 lg:mx-0${showingAddresses || (!showingOwner && !list) ? ' pt-16' : ''}">
