@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { createClient } from '@libsql/client';
 import { openTursoClient } from '../lib/db.js';
@@ -15,26 +16,51 @@ export function requirePersistentDeploymentDatabase(hostname, deploymentId) {
   }
 }
 
+function missingSchemaObjects(expected, live) {
+  const existing = new Map(live.map(object => [object.name, object]));
+  const changed = expected.filter(({ name, type, sql }) => {
+    const object = existing.get(name);
+    return object && (object.type !== type || object.sql !== sql);
+  });
+  if (changed.length) {
+    throw new Error(`Existing Turso schema needs a migration for: ${changed.map(object => object.name).join(', ')}.`);
+  }
+  return expected.filter(({ name }) => !existing.has(name));
+}
+
+async function installMissingSchema(client, expected) {
+  const tx = await client.transaction('write');
+  try {
+    // Recheck under the write lock so a concurrent build can finish setup first.
+    const missing = missingSchemaObjects(expected, (await tx.execute(schemaObjects)).rows);
+    if (!missing.length) return [];
+    const statements = missing.map(object => object.sql);
+    if (missing.some(object => object.name === 'inactive_recipients')) statements.push(pauseOverflowRecipients);
+    await tx.batch(statements);
+    const remaining = missingSchemaObjects(expected, (await tx.execute(schemaObjects)).rows);
+    if (remaining.length) throw new Error(`Turso schema setup did not create: ${remaining.map(object => object.name).join(', ')}.`);
+    await tx.commit();
+    return missing.map(object => object.name);
+  } finally {
+    tx.close();
+  }
+}
+
 export async function applyMissingSchema(client, schema) {
   const template = createClient({ url: 'file::memory:' });
   try {
     await template.executeMultiple(schema);
-    const [expected, live] = await Promise.all([template.execute(schemaObjects), client.execute(schemaObjects)]);
-    const existing = new Map(live.rows.map(object => [object.name, object]));
-    const changed = expected.rows.filter(({ name, type, sql }) => {
-      const object = existing.get(name);
-      return object && (object.type !== type || object.sql !== sql);
-    });
-    if (changed.length) {
-      throw new Error(`Existing Turso schema needs a migration for: ${changed.map(object => object.name).join(', ')}.`);
+    const { rows: expected } = await template.execute(schemaObjects);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const { rows: live } = await client.execute(schemaObjects);
+        if (!missingSchemaObjects(expected, live).length) return [];
+        return await installMissingSchema(client, expected);
+      } catch (error) {
+        if (attempt === 6 || !/^SQLITE_BUSY(?:_|$)/.test(error.code ?? '')) throw error;
+        await delay(100 * 2 ** attempt);
+      }
     }
-    const missing = expected.rows.filter(({ name }) => !existing.has(name));
-    if (missing.length) {
-      const statements = missing.map(object => object.sql);
-      if (missing.some(object => object.name === 'inactive_recipients')) statements.push(pauseOverflowRecipients);
-      await client.batch(statements, 'write');
-    }
-    return missing.map(object => object.name);
   } finally {
     template.close();
   }
