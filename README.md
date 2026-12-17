@@ -111,8 +111,8 @@ If you already have `DREAMHOST_SENDERS` and `DREAMHOST_REPLY_FORWARDERS`, copy t
 
 1. Write a message in **Compose**. Drafts are saved in the current browser per account and list. Sending clears the draft.
 2. Insert up to four images with **Insert image**, by pasting, or by dropping a file inside the editor. Images start left-aligned with text wrapped. Click an image to set alignment, wrapping, size, alt text, or a link. **Save image** optimizes it to a JPG or PNG of 512 KiB or less. **Review & send** prepares any remaining images.
-3. Use **Review & send** to preview the message and uncheck anyone you want to skip for this send. Each selected, confirmed recipient gets a separate HTML and plain-text copy. The visible From and To use the list mailbox. Replies go to the list’s Reply-to address. Keep the dashboard open while it sends.
-4. Open the subject in **Activity** to view the original message, download its images, and check delivery by recipient. You can resume pending deliveries or choose **Create new message from this** to reuse the content as a draft. Check the report before resending after an uncertain delivery.
+3. Use **Review & send** to preview the message and uncheck anyone you want to skip for this send. Each selected, confirmed recipient gets a separate HTML and plain-text copy. The visible From and To use the list mailbox. Replies go to the list’s Reply-to address. Once the mailing is queued, you can close the tab.
+4. Open the subject in **Activity** to check delivery by recipient, view the original message, or download its images. **Resume sending** queues waiting deliveries if the worker stops. **Create new message from this** reuses the content as a draft. Check the report before resending after an uncertain delivery.
 
 Seshet's Lists budgets up to 93 SMTP attempts per mailbox per rolling hour, including invitations. Your provider’s own quota applies across apps that share the mailbox. Check the sender inbox for bounce notices.
 
@@ -151,6 +151,12 @@ If an older Preview deployment has data you want to keep, export a backup from t
 `npm run build:vercel` runs `npm run db:setup` before compiling the app, in Preview and Production. When the schema matches, setup only reads it and logs `Turso schema is up to date.` If objects are missing, setup rechecks under a write lock, adds the tables and indexes, and validates their definitions before committing. It retries brief write contention. A changed definition stops the build and names the objects that need an explicit migration.
 
 With Vercel system variables enabled, setup rejects a Turso branch named for the current deployment. Local SQLite applies the schema at startup.
+
+### Background mail delivery
+
+Preview and Production use Vercel Queues to run delivery batches. Each delayed batch gets a fresh queue message. Turso tracks deliveries, and the worker checks that the administrator who queued the mailing still manages the list before sending. A quota pause or temporary SMTP deferral gets one automatic retry after 60 minutes. A repeated stall, an unknown delivery outcome, or a permanent SMTP policy refusal pauses the mailing for review in **Activity**. A current list manager can then resume the waiting deliveries. For local development, the running Node.js server processes the same batches after the tab closes. [Vercel Queues](https://vercel.com/docs/queues)
+
+The first deployment with sender tracking pauses older jobs whose initiating administrator was never recorded. A list manager can resume their waiting deliveries from **Activity**.
 
 ### Deploy from GitHub
 
