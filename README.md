@@ -103,7 +103,8 @@ If you already have `DREAMHOST_SENDERS` and `DREAMHOST_REPLY_FORWARDERS`, copy t
 ### Invite recipients and manage sending
 
 - **Add recipient** sends a confirmation invitation valid for seven days. **Import emails** accepts comma- or newline-separated addresses and creates pending memberships. Select pending recipients and choose **Send invitations** to invite them.
-- Public signups are off by default. To open a list, enable **Allow public signups** and use **Signup link & QR** to copy its form URL or download the QR as a PNG. Joining still requires confirmation by email. Unconfirmed public signups release their spot seven days after their latest invitation. Turning signups off closes the form, including for existing QR codes.
+- App owners can select the **Approve membership** checkmark on a pending recipient to confirm that membership directly without sending an email.
+- Public signups are off by default. To open a list, enable **Allow public signups** and use **Signup link & QR** to copy its form URL or download the QR as a PNG. Public signup sends a confirmation email. Unconfirmed public signups release their spot seven days after their latest invitation. Turning signups off closes the form, including for existing QR codes.
 - A list has **93 active sending spots**. Additional recipients start with sending off and stay on the roster. Use the **Sending** checkbox to pause or reactivate them. Pausing also skips any waiting deliveries to that recipient. The roster flags when more than 93 are active, and **Review & send** blocks sends to more than 93 confirmed addresses.
 - Each membership is confirmed separately. **Remove** and **Remove selected** remove memberships from the current list. A personal unsubscribe link lets a recipient leave one list or delete their address and leave all lists. Mailing totals retain anonymous delivery records.
 
