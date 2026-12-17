@@ -88,7 +88,7 @@ The From and Reply-to settings are needed to create lists and send mail.
 
 List one mailbox per line in the single-quoted `DREAMHOST_SENDERS` JSON object in `.env.local`. In Vercel, enter the JSON object as the value of a sensitive `DREAMHOST_SENDERS` variable. Create the mailbox in DreamHost first, then update the variable and redeploy. [Vercel sensitive variables](https://vercel.com/docs/environment-variables/sensitive-environment-variables)
 
-With Vercel system variables enabled, the app uses `VERCEL_PROJECT_PRODUCTION_URL` on production and `VERCEL_URL` on previews. An explicit `APP_ORIGIN` takes precedence. The selected origin is used for email links, signup QR codes, and form submissions. [Vercel system environment variables](https://vercel.com/docs/environment-variables/system-environment-variables)
+With Vercel system variables enabled, the app uses `VERCEL_PROJECT_PRODUCTION_URL` in production and `VERCEL_URL` in previews for email links and signup QR codes. Preview forms also work at the branch address (`VERCEL_BRANCH_URL`). An explicit `APP_ORIGIN` takes precedence for links and forms. [Vercel system environment variables](https://vercel.com/docs/environment-variables/system-environment-variables)
 
 The public `/privacy` route and personalized `/unsubscribe` links open the same screen. A personalized link includes the token needed to unsubscribe directly on that screen.
 

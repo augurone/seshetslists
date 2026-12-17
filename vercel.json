@@ -3,6 +3,7 @@
   "framework": null,
   "buildCommand": "npm run build:vercel",
   "outputDirectory": "dist",
+  "env": { "NODE_OPTIONS": "--experimental-require-module" },
   "functions": { "api/mail.js": { "maxDuration": 90 } },
   "rewrites": [
     { "source": "/subscribe", "destination": "/index.html" },
