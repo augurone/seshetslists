@@ -39,6 +39,9 @@ const plus = '<span class="text-lg leading-none" aria-hidden="true">+</span>';
 const mailIcon = `<svg class="size-5 shrink-0" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
   <rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>
 </svg>`;
+const approveIcon = `<svg class="size-5 shrink-0" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/>
+</svg>`;
 const trashIcon = `<svg class="size-5 shrink-0" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
   <path d="M4 6h16M9 6V4h6v2M6 6v13a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6M10 10v6m4-6v6"/>
 </svg>`;
@@ -52,6 +55,7 @@ const dangerTone = 'text-oxblood hover:bg-blush';
 const quiet = `${control} ${quietTone}`;
 const danger = `${control} ${dangerTone}`;
 const inviteAction = `${rowControl} ${quietTone}`;
+const approveAction = `${rowControl} text-leaf hover:bg-dew`;
 const removeAction = `${rowControl} ${dangerTone}`;
 const navItem = 'flex min-h-11 items-center gap-2 rounded-md px-3 py-2 text-sm font-semibold text-slate hover:bg-parchment hover:text-ink aria-[current=page]:bg-parchment aria-[current=page]:text-oxblood';
 const titleStyle = 'font-display text-4xl leading-[1.08] tracking-[-0.045em] text-pretty wrap-break-word sm:text-5xl lg:text-6xl';
@@ -762,6 +766,7 @@ function recipientsView(list, configured) {
     const invite = pending ? `<small class="mt-1 block text-xs font-normal text-slate">${recipient.invite_sent_at ? `Invited ${date(recipient.invite_sent_at)}` : 'Invitation not sent'}</small>` : '';
     const controls = `<div class="flex items-center gap-1">
       ${pending ? `<button class="${inviteAction}" type="button" id="command-reinvite--${id}" title="${inviteLabel}" aria-label="${inviteLabel} to ${email}"${configured ? '' : ' disabled'}>${mailIcon}</button>` : ''}
+      ${pending && state.user.role === 'owner' ? `<button class="${approveAction}" type="button" id="command-approve-membership--${id}" title="Approve membership" aria-label="Approve membership for ${email}">${approveIcon}</button>` : ''}
       ${recipient.can_resend_admin_invite ? `<button class="${inviteAction}" type="button" id="command-resend-promotion--${id}" title="Resend admin invitation" aria-label="Resend admin invitation to ${email}">${mailIcon} Admin</button>` : ''}
       <button class="${removeAction}" type="button" id="command-remove--${id}" title="Remove recipient" aria-label="Remove ${email}">${trashIcon}</button>
     </div>`;
@@ -1924,6 +1929,12 @@ body.addEventListener('click', event => {
     if (action === 'add-recipient') inviteDialog();
     if (action === 'import-recipients') importRecipientsDialog();
     if (action === 'reinvite' && recipient) inviteDialog(recipient);
+    if (action === 'approve-membership' && recipient?.status === 'pending' && state.user.role === 'owner') {
+      await api('approve-membership', { data: { list_id: state.list.id, id: recipient.id } });
+      await refreshList('recipients');
+      body.querySelector('#list-panel')?.focus();
+      say(`Membership approved for ${recipient.email}.`);
+    }
     if (action === 'resend-promotion' && recipient) {
       await api('resend-promotion', { data: { list_id: state.list.id, recipient_id: recipient.id } });
       say('Administrator invitation sent.');
