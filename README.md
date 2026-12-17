@@ -47,7 +47,7 @@ Seshet's Lists is a password-protected mailing-list dashboard for Vercel. Create
 
 ## Run locally
 
-From the `seshets-lists` directory, copy `.env.example` to `.env.local`. It defaults to local SQLite and mail preview at `http://localhost:3000`. Set a local `ADMIN_PASSWORD` and generate a separate signing secret for `APP_SECRET` with `openssl rand -hex 32`, then start the app with Node.js 22.
+From the `seshets-lists` directory, copy `.env.example` to `.env.local`. It defaults to local SQLite and mail preview at `http://localhost:3000`. Set a local `ADMIN_PASSWORD` and generate a separate signing secret for `APP_SECRET` with `openssl rand -hex 32`, then start the app with Node.js 22.13.0.
 
 ```sh
 npm ci
@@ -130,6 +130,10 @@ For the app owner’s local password, update `ADMIN_PASSWORD` in `.env.local` an
 
 ## Deploy to Vercel with Turso
 
+[`package.json`](package.json) pins the project to Node.js 22.13.0. Vercel selects the `22.x` series for Preview and Production builds and functions and manages minor and patch updates within that series. [Vercel Node.js versions](https://vercel.com/docs/functions/runtimes/node-js/node-js-versions)
+
+[`vercel.json`](vercel.json) sets `NODE_OPTIONS=--experimental-require-module` so the HTML sanitizer can load its parser on Vercel. After deploying, open `/api/mail?action=session` while signed out. A working API returns `{"signed_in":false}`. [Vercel Node.js runtime options](https://vercel.com/docs/functions/runtimes/node-js/advanced-node-configuration)
+
 1. Import the Seshet's Lists repository into Vercel. Use the repository root as **Root Directory** and the **Other** framework preset. The app uses a Node.js function for the API and sends through DreamHost on port 587. [Vercel project configuration](https://vercel.com/docs/builds/configure-a-build#root-directory) · [Vercel SMTP support](https://vercel.com/kb/guide/serverless-functions-and-smtp)
 2. Add the Turso Cloud Marketplace integration to the project and create a database. It supplies `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` in Vercel. The Production token must allow schema changes. [Turso Cloud on Vercel](https://vercel.com/marketplace/tursocloud/database)
 3. Set the variables in the [Hosted Vercel column](#what-to-configure) for your **Production** and **Preview** environments.
@@ -141,6 +145,12 @@ For the app owner’s local password, update `ADMIN_PASSWORD` in `.env.local` an
 Each Vercel build checks the schema before compiling the app. A matching schema requires only a read. Setup creates missing tables and indexes in one transaction. If an existing definition differs, the build stops so that object can be explicitly migrated. Production and Preview can use separate databases by configuring their Turso variables separately. Local SQLite applies the schema when the app starts.
 
 Open the production domain Vercel assigns or the public URL you set in `APP_ORIGIN`. Recipients need public access to signup, confirmation and unsubscribe links. Vercel’s Standard Protection leaves the production domain accessible while Seshet's Lists handles admin sign-in. [Vercel Deployment Protection](https://vercel.com/docs/deployment-protection#standard-protection)
+
+### Give Preview its own data
+
+Keep the existing Turso database in the environment whose data you want to keep. If it contains test data, keep it in **Preview** and give **Production** a fresh database before launch. Create the second database with a token that permits schema changes. Set a distinct `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` for each environment in the same Vercel project, then deploy so the build can create any missing tables. You can start empty or restore a JSON backup from **Owner → Backup**. A purge clears the database configured for the deployment you open. [Turso database creation](https://docs.turso.tech/cli/db/create) · [Vercel environment scopes](https://vercel.com/docs/environment-variables#environments)
+
+Use `MAIL_TRANSPORT=preview` in Preview for tests that only need the mail log. For a live SMTP test, use an inbox you control and consider a dedicated sending mailbox so both deployments have separate DreamHost sending budgets.
 
 ### Optional GitHub deployment button
 
@@ -155,6 +165,18 @@ To start a production deployment from **Actions → Deploy Seshet's Lists to Ver
 - In a managed list, **Import emails** accepts comma- or newline-separated addresses. Imports create pending memberships. Use **Send invitations** on selected pending recipients to request confirmation, or **Remove selected** to remove memberships from just that list.
 
 Both owners can use **Owner → Administrators → Download recovery log** to get a JSON history of administrator password reset requests. It lists the timestamp, email when valid, outcome, and whether a link was generated. Logs begin when the schema is upgraded and are separate from the backup file. Reset screens show the same confirmation regardless of account eligibility.
+
+## Security controls
+
+| Control | Coverage |
+| --- | --- |
+| Search visibility | **Noindex set.** Pages send `noindex, nofollow` in the markup and Vercel response headers. Anyone with the URL can still open public pages. |
+| Invitations | **Enforced.** Lists are invitation-only by default. Private-list confirmations and admin invitations use links issued to a specific address. Only lists with public signup enabled have a public QR signup form, and joining still requires email confirmation. |
+| Address binding | **Enforced for the address.** Accepting or confirming a link updates the address already attached to it. The form can’t change that address. Anyone holding a forwarded, unused link can act on that same address until the link expires. |
+| Hosted credentials | **Deployment setting.** The server reads `APP_SECRET`, `TURSO_AUTH_TOKEN`, `ADMIN_PASSWORD`, and DreamHost mailbox credentials from server configuration. In Vercel, store these as Sensitive environment variables in the appropriate environments. |
+| Hosted database | **Deployment setting.** Vercel Functions connect to Turso over HTTPS using the configured database token. Separate Preview and Production databases isolate their records and backups. |
+
+[Vercel Sensitive Environment Variables](https://vercel.com/docs/environment-variables/sensitive-environment-variables) · [Turso Cloud on Vercel](https://vercel.com/marketplace/tursocloud/database)
 
 ## Backup and restore
 
@@ -175,12 +197,13 @@ Keep the original `APP_SECRET` when restoring an existing deployment so its prev
 ## Send and manage a list
 
 - The database stores each unique email address once. Each membership has its own confirmation, so an address can join several lists independently.
-- Enable **Allow public signups** in List settings for any list you want to share. Then select **Signup link & QR** to copy its public `/subscribe` link or download a PNG. Scanning the QR opens that list’s form, and the recipient joins after confirming by email. Public signup is off by default. Turning it off closes the form to new requests, including visits from an existing QR code.
-- **Add recipient** sends a confirmation invitation to someone who asked to join. Invitations are valid for seven days. Seshet's Lists records the confirmation time and IP address. It sends announcements only to confirmed recipients. [DreamHost’s mailing-list policy](https://www.dreamhost.com/legal/anti-spam-policy/)
-- **Compose** supports headings, emphasis, lists, quotes, and links. The service generates both HTML and plain-text versions and sends a separate copy to each confirmed member. The visible **From** and **To** use the list mailbox, and replies use the configured **Reply-To** address. Keep the dashboard open while it sends.
+- Enable **Allow public signups** in List settings for any list you want to share. Then select **Signup link & QR** to copy its public `/subscribe` link or download a PNG. Scanning the QR opens that list’s form, and the recipient joins after confirming by email. New public signups release their roster spot seven days after their latest invitation if they haven’t confirmed. Public signup is off by default. Turning it off closes the form to new requests, including visits from an existing QR code.
+- **Add recipient** sends a confirmation invitation to someone who asked to join. Invitations are valid for seven days. Seshet's Lists records the confirmation time and IP address. Announcements go to the active, confirmed recipients selected for the send. [DreamHost’s mailing-list policy](https://www.dreamhost.com/legal/anti-spam-policy/)
+- **Compose** supports headings, emphasis, lists, quotes, and links. In **Review & send**, uncheck any recipient you want to skip for that message. The service sends each selected person a separate HTML and plain-text copy. The visible **From** and **To** use the list mailbox, and replies use the configured **Reply-To** address. Keep the dashboard open while it sends.
+- Compose saves drafts per account and list in the current browser. Reloading the page restores the draft and images you’ve saved or reviewed. Send the message to clear its draft.
 - Insert up to four images. Choose JPG or PNG as the output format for each image. Sharp accepts the formats its installed decoders can read, uses the first frame of animated images, and optimizes each output to 512 KiB or less. Review checks the whole message and reuses images prepared by **Save image**. Files become part of the mailing only when you send it. For a large source file, the browser tries to prepare it for the server’s per-request upload limit before sending it to Sharp.
 - Images start left-aligned with text wrapped, at their optimized size within the space available. Click an image to change alignment, unwrap text, set a width or height with the aspect ratio preserved, add alt text, or enter an optional link URL. A linked image fills its link wrapper, which carries the layout settings. The shared defaults and Tailwind utilities live in `public/image-defaults.js`.
 - In **Activity**, open a message subject to see the original content with inline images, download the optimized files, and check the per-recipient delivery report. Resume pending deliveries from that report or choose **Create new message from this** to start a fresh draft with the same text and image placement. If SMTP delivery is uncertain, check the report before sending another copy.
-- Each list holds up to 93 pending or confirmed addresses. Removing or unsubscribing an address frees a spot. The app also budgets up to 93 attempts per sending mailbox per rolling hour, including invitations. DreamHost allows 100 authenticated SMTP recipients per hour per mailbox, 100 recipients per message, and up to 40 MB per encoded message. Apps that authenticate through the same mailbox share its hourly budget. [DreamHost SMTP quotas](https://help.dreamhost.com/hc/en-us/articles/215730437-SMTP-quota-limits)
+- Each list stores up to **333** addresses, with up to **93 active** at a time. Additional recipients are stored with sending turned off. Use the roster’s **Sending** checkbox to turn a membership off or on. Turning it off also skips that recipient’s waiting deliveries. Pending recipients can still be invited to confirm. The app budgets up to 93 SMTP attempts per sending mailbox per rolling hour, including invitations. Apps that authenticate through the same DreamHost mailbox share its hourly budget. [DreamHost SMTP quotas](https://help.dreamhost.com/hc/en-us/articles/215730437-SMTP-quota-limits)
 - `/privacy` contains the privacy notice. A personalized `/unsubscribe` link in an invitation or announcement opens the same screen and shows **Unsubscribe from this list** and **Unsubscribe from all lists**. Each option takes effect directly on that page. The first removes one membership. The second deletes the address and every membership. Mailing totals survive either removal with anonymous delivery records. You can also use **Remove** in the dashboard to remove a single membership. Monitor the sending mailbox for bounce notifications and remove undeliverable addresses. [DreamHost’s mailing practices](https://www.dreamhost.com/legal/anti-spam-policy/#mailing-practices)
 - The administrator dashboard uses browser session storage for sign-in. Subscriber pages require no sign-in and the app sets no cookies.

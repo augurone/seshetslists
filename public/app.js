@@ -1,5 +1,7 @@
 import { maxMessageHtmlBytes, maxMessageImages, messageLink } from '/message-limits.js';
 import { imageAlignments, imageContentClasses, imageDisplayWidth, imageSettings, imageSizeLimit } from '/image-defaults.js';
+import { clearDraftEdit, clearDraftEdits, clearStoredDrafts, deleteStoredDraft,
+  readDraftEdit, readStoredDraft, writeDraftEdit, writeStoredDraft } from '/draft-storage.js';
 
 const body = document.body;
 const skipLink = document.getElementById('skip-link');
@@ -18,6 +20,7 @@ const recipientSelection = new Set();
 const ownerSelection = new Set();
 const ownerPages = { lists: 'Lists', recipients: 'Recipients', admins: 'Administrators', backup: 'Backup' };
 const drafts = new Map();
+let pendingDraftSave;
 let toastTimer;
 let qrImageUrl;
 let dialogOpener;
@@ -62,6 +65,7 @@ const deliveryProvider = () => state.overview.preview_mail ? 'the mail preview' 
 const richText = 'wrap-anywhere leading-relaxed [&_a]:text-oxblood [&_a]:underline [&_blockquote]:my-3 [&_blockquote]:border-s-2 [&_blockquote]:border-goldenrod [&_blockquote]:ps-3 [&_h2]:my-3 [&_h2]:font-display [&_h2]:text-2xl [&_h3]:my-2 [&_h3]:font-display [&_h3]:text-xl [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:ps-6 [&_p+p]:mt-2 [&_ul]:my-2 [&_ul]:list-disc [&_ul]:ps-6';
 const formatButton = `${quiet} aria-pressed:bg-parchment aria-pressed:text-oxblood`;
 const activityRoute = (listId, id) => `#${listId}/activity${id ? `/${id}` : ''}`;
+const listRoute = (id, view) => `#${id}${view === 'activity' || view === 'compose' ? `/${view}` : ''}`;
 const dashboardLayout = 'grid content-start items-start gap-y-6 pb-14 sm:gap-y-9 lg:grid-cols-[minmax(2rem,1fr)_13rem_2.5rem_minmax(0,60.5rem)_minmax(2rem,1fr)] lg:gap-y-12'.split(' ');
 const menuStrip = 'flex h-16 min-w-0 items-start gap-2 overflow-x-auto overflow-y-hidden px-1 pt-1 whitespace-nowrap [scrollbar-width:thin] [&>li]:shrink-0';
 
@@ -255,6 +259,7 @@ function dashboard() {
 }
 
 function clearMessagePreviews() {
+  flushDraftSave();
   messageEditor?.destroy();
   messageEditor = null;
   for (const url of reportImageUrls) URL.revokeObjectURL(url);
@@ -272,10 +277,94 @@ const preferredFormat = (type, name) => type === 'image/jpeg' || /\.jpe?g$/i.tes
 const reviewedUpload = file => file.prepared?.format === file.format ? file.prepared : null;
 const reuseSavedImage = file => file.id && file.format === preferredFormat(file.type, file.name);
 
+function draftKey(listId) {
+  return [state.user.id ?? 'owner', listId];
+}
+
+function draftTemplate(html, images) {
+  const template = messageTemplate(html ?? '<p></p>');
+  for (const image of template.content.querySelectorAll('img[data-image]')) {
+    if (!images.has(image.dataset.image)) image.remove();
+  }
+  return template;
+}
+
+async function recoverDraft(key) {
+  const saved = await readStoredDraft(key).catch(() => null);
+  const edit = readDraftEdit(key);
+  if (!edit) return saved;
+  const images = new Map(edit.images);
+  const attachments = saved?.id === edit.id ? (saved?.attachments ?? []).filter(image => images.has(imageKey(image))) : [];
+  const inlineImages = new Map(attachments.map(image => [imageKey(image), images.get(imageKey(image))]));
+  return { id: edit.id, subject: edit.subject, html: draftTemplate(edit.html, inlineImages).innerHTML, attachments, inlineImages,
+    excludedRecipientIds: edit.excludedRecipientIds };
+}
+
+function draftSnapshot(draft) {
+  const attachments = [];
+  for (const image of activeImages(draft)) {
+    const prepared = reviewedUpload(image);
+    if (!prepared && !reuseSavedImage(image)) continue;
+    // Only keep the optimized file or a reference to an image from a sent message.
+    attachments.push({ id: image.id, key: image.key, name: image.name, type: image.type,
+      size: prepared?.file.size ?? image.size, format: image.format, file: prepared?.file, prepared });
+  }
+  const inlineImages = new Map(attachments.map(image => [imageKey(image), draft.inlineImages.get(imageKey(image))]));
+  const template = draftTemplate(draft.html, inlineImages);
+  if (!draft.subject.trim() && !template.content.textContent.trim() && !attachments.length) return null;
+  return { id: draft.id, subject: draft.subject, html: template.innerHTML, attachments, inlineImages,
+    excludedRecipientIds: draft.excludedRecipientIds };
+}
+
+function cancelDraftSave() {
+  clearTimeout(pendingDraftSave?.timer);
+  pendingDraftSave = undefined;
+}
+
+function flushDraftSave() {
+  if (!pendingDraftSave) return;
+  const { draft, key, status, revision } = pendingDraftSave;
+  cancelDraftSave();
+  const snapshot = draftSnapshot(draft);
+  const unsavedImages = (snapshot?.attachments.length ?? 0) < draft.inlineImages.size;
+  const operation = snapshot ? writeStoredDraft(key, snapshot) : deleteStoredDraft(key);
+  return operation.then(() => {
+    clearDraftEdit(key, revision);
+    if (status?.isConnected) status.textContent = unsavedImages ? 'Save each image to keep it after reloading.' : 'Draft saved in this browser.';
+  }).catch(() => {
+    if (status?.isConnected) status.textContent = 'This browser could not save your draft.';
+  });
+}
+
+function queueDraftSave(listId, draft) {
+  if (pendingDraftSave && pendingDraftSave.draft !== draft) flushDraftSave();
+  cancelDraftSave();
+  const key = draftKey(listId);
+  draft.id ??= crypto.randomUUID();
+  const revision = writeDraftEdit(key, { id: draft.id, subject: draft.subject, html: draft.html, images: [...draft.inlineImages],
+    excludedRecipientIds: draft.excludedRecipientIds });
+  pendingDraftSave = { draft, key, revision, status: document.getElementById('draft-save-status'),
+    timer: setTimeout(flushDraftSave, 300) };
+}
+
+async function discardDraft(listId) {
+  if (pendingDraftSave?.key[1] === listId) cancelDraftSave();
+  drafts.delete(listId);
+  const key = draftKey(listId);
+  clearDraftEdit(key);
+  await deleteStoredDraft(key).catch(() => {});
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) flushDraftSave();
+});
+window.addEventListener('pagehide', flushDraftSave);
+
 function updateDraftContent(form, draft, html, images) {
   const previous = draft.inlineImages;
   draft.html = html;
   draft.inlineImages = images;
+  queueDraftSave(state.list.id, draft);
   if (images.size !== previous.size || [...images.keys()].some(key => !previous.has(key))) {
     if (!images.has(draft.selectedImage)) {
       draft.selectedImage = undefined;
@@ -493,6 +582,8 @@ function listActions(list) {
   </menu>`;
 }
 
+const eligibleRecipients = list => list.recipients.filter(recipient => recipient.active && recipient.status === 'confirmed');
+
 function listView(list) {
   const confirmed = list.recipients.filter(item => item.status === 'confirmed').length;
   const pending = list.recipients.filter(item => item.status === 'pending').length;
@@ -523,7 +614,7 @@ function listView(list) {
   <div class="mt-6 flex flex-wrap gap-x-3 border-b border-line px-1 sm:mt-8 sm:gap-x-6" role="tablist" aria-label="List views">
     ${views.map(([key, label]) => `<button id="tab-${key}" class="min-h-11 border-b-2 border-transparent px-2.5 text-sm font-semibold text-slate hover:text-ink aria-selected:border-ruby aria-selected:text-oxblood" type="button" role="tab" aria-selected="${key === state.view}" aria-controls="list-panel"${key === state.view ? '' : ' tabindex="-1"'}>${label}</button>`).join('')}
   </div>
-  ${state.view === 'compose' ? composeView(list, confirmed, configured) : state.view === 'activity' ? activityView(list) : recipientsView(list, configured)}` : readOnlyRoster(list)}`;
+  ${state.view === 'compose' ? composeView(list, eligibleRecipients(list).length, configured) : state.view === 'activity' ? activityView(list) : recipientsView(list, configured)}` : readOnlyRoster(list)}`;
 }
 
 const deliveryStatuses = {
@@ -545,11 +636,12 @@ function readOnlyRoster(list) {
   const rows = list.recipients.map(recipient => `<tr>
     <th scope="row" class="wrap-anywhere font-semibold">${escape(recipient.email)}</th>
     <td>${pill(recipient.status)}</td>
+    <td class="text-slate">${recipient.active ? 'Active' : 'Off'}</td>
     <td class="text-slate">${dateTime(recipient.confirmed_at)}</td></tr>`).join('');
   return `<section class="${panel} mt-5" aria-labelledby="read-only-roster-title">
     <hgroup class="px-5 py-5 sm:px-6"><h2 id="read-only-roster-title" class="${sectionTitle}">Recipients</h2>
       <p class="${help} mt-1">${list.recipients.length} recipients · Read only</p></hgroup>
-    ${rows ? scrollTable('Recipient roster', ['Email address', 'Status', 'Confirmed on'], rows)
+    ${rows ? scrollTable('Recipient roster', ['Email address', 'Status', 'Sending', 'Confirmed on'], rows)
       : `<p class="${emptyText}">This list has no recipients.</p>`}
   </section>`;
 }
@@ -557,7 +649,7 @@ function readOnlyRoster(list) {
 function rowPicker(scope, id, label) {
   const selection = scope === 'recipients' ? recipientSelection : ownerSelection;
   return `<label class="inline-flex size-8 items-center justify-center"><input class="size-4 accent-ruby" type="checkbox"
-    name="${scope}-selection" value="${escape(id)}"><span class="sr-only">Select ${escape(label)}</span></label>`;
+    name="${scope}-selection" value="${escape(id)}"${selection.has(id) ? ' checked' : ''}><span class="sr-only">Select ${escape(label)}</span></label>`;
 }
 
 function selectionControls(scope, actions) {
@@ -583,8 +675,8 @@ function syncSelection(scope) {
 }
 
 function recipientsView(list, configured) {
-  const active = list.recipients.length;
-  const full = active >= list.recipient_limit;
+  const active = list.recipients.filter(recipient => recipient.active).length;
+  const full = list.recipients.length >= list.recipient_limit;
   const entries = list.recipients.map(recipient => {
     const email = escape(recipient.email);
     const id = escape(recipient.id);
@@ -594,12 +686,17 @@ function recipientsView(list, configured) {
     const controls = `
       ${recipient.status === 'confirmed' ? '' : `<button class="${quiet}" type="button" id="command-reinvite--${id}" aria-label="${inviteLabel} to ${email}"${configured ? '' : ' disabled'}>${inviteLabel}</button>`}
       <button class="${danger}" type="button" id="command-remove--${id}" aria-label="Remove ${email}">Remove</button>`;
+    const activeControl = `<label class="inline-flex min-h-11 cursor-pointer items-center gap-2 whitespace-nowrap">
+      <input class="size-4 accent-ruby" type="checkbox" name="recipient-active" value="${id}"${recipient.active ? ' checked' : ''}>
+      <span aria-hidden="true">${recipient.active ? 'Active' : 'Off'}</span>
+      <span class="sr-only">Active for sends to ${email}</span>
+    </label>`;
     return { email, invite, picker: rowPicker('recipients', recipient.id, recipient.email), status: pill(recipient.status),
-      confirmation: recipient.status === 'confirmed' ? dateTime(recipient.confirmed_at) : '', controls };
+      confirmation: recipient.status === 'confirmed' ? dateTime(recipient.confirmed_at) : '', controls, activeControl };
   });
   return `<section ${tabPanel('recipients')} class="${panel} mt-5">
     <header class="${panelHeader}">
-      <hgroup><h2 class="${sectionTitle}">Recipients</h2><p class="${help} mt-1">${active} of ${list.recipient_limit} spots filled</p></hgroup>
+      <hgroup><h2 class="${sectionTitle}">Recipients</h2><p class="${help} mt-1">${active} of ${list.active_recipient_limit} active · ${list.recipients.length} of ${list.recipient_limit} stored</p></hgroup>
       <menu role="list" class="flex flex-wrap gap-2">
         <li><button class="${secondary}" type="button" id="command-import-recipients"${full ? ' disabled' : ''}>Import emails</button></li>
         <li><button class="${primary}" type="button" id="command-add-recipient"${configured && !full ? '' : ' disabled'}>${plus} Add recipient</button></li>
@@ -608,13 +705,13 @@ function recipientsView(list, configured) {
     ${entries.length ? selectionControls('recipients', [
       ...(configured ? [['bulk-invite', 'Send invitations']] : []), ['bulk-remove', 'Remove selected', danger]
     ]) + scrollTable(`Recipients of ${escape(list.name)}`, [
-      '<span class="sr-only">Select</span>', 'Email address', 'Status', 'Confirmed on', 'Actions'
-    ], entries.map(({ email, invite, picker, status, confirmation, controls }) => `<tr>
+      '<span class="sr-only">Select</span>', 'Email address', 'Status', 'Sending', 'Confirmed on', 'Actions'
+    ], entries.map(({ email, invite, picker, status, confirmation, controls, activeControl }) => `<tr>
       <td>${picker}</td>
       <th scope="row" class="wrap-anywhere font-semibold">${email}${invite}</th>
-      <td>${status}</td><td class="text-slate">${confirmation || '—'}</td>
+      <td>${status}</td><td>${activeControl}</td><td class="text-slate">${confirmation || '—'}</td>
       <td>${controls}</td>
-    </tr>`).join(''), 'min-w-[38rem]') : `<p class="${emptyText}">Add a recipient to send them a confirmation invitation.</p>`}
+    </tr>`).join(''), 'min-w-[43rem]') : `<p class="${emptyText}">Add a recipient to send them a confirmation invitation.</p>`}
   </section>`;
 }
 
@@ -626,6 +723,7 @@ function composeView(list, confirmed, configured) {
     <h2 class="${sectionTitle}">New message</h2>
     <form class="${formStack} mt-5 min-w-0 grid-cols-[minmax(0,1fr)]" id="form-compose">
       <label class="${field}">Subject<input class="${input}" name="subject" maxlength="160" value="${escape(draft.subject)}" required></label>
+      <p id="draft-save-status" class="${help}" role="status">Drafts are saved in this browser.</p>
       <fieldset class="min-w-0">
         <legend id="message-label" class="mb-1.5 text-sm font-semibold">Message</legend>
         <menu role="list" aria-label="Message formatting" class="flex flex-wrap gap-0.5 rounded-t-md border border-control border-b-line bg-canvas px-1 py-1">
@@ -657,7 +755,7 @@ function composeView(list, confirmed, configured) {
       </dialog>
       ${alertLine}
       <footer class="flex flex-wrap items-center justify-between gap-3">
-        <p class="${help}">${confirmed} confirmed ${confirmed === 1 ? 'recipient' : 'recipients'}</p>
+        <p class="${help}">${confirmed} active and confirmed</p>
         <button type="submit" class="${primary}"${confirmed && configured ? '' : ' disabled'}>Review &amp; send</button>
       </footer>
     </form>
@@ -966,14 +1064,24 @@ function removeDialog(recipient) {
 }
 
 function reviewDialog(draft) {
-  const count = state.list.recipients.filter(item => item.status === 'confirmed').length;
+  const recipients = eligibleRecipients(state.list);
+  const excluded = new Set(draft.excludedRecipientIds ?? []);
+  const count = recipients.filter(recipient => !excluded.has(recipient.id)).length;
   const images = activeImages(draft);
   const bytes = images.reduce((total, file) => total + (reuseSavedImage(file) ? file.size : reviewedUpload(file).file.size), 0);
   openDialog('Send this message?', `<form class="${formStack}" id="form-send-mailing">
     <p class="wrap-anywhere"><strong>${escape(draft.subject)}</strong></p>
-    <p class="wrap-anywhere text-slate">${state.overview.preview_mail ? 'The server logs will show' : 'DreamHost will send'} individual emails for ${count} confirmed ${count === 1 ? 'recipient' : 'recipients'} on ${escape(state.list.name)}.</p>
     ${images.length ? `<p class="${help}">${images.length} ${images.length === 1 ? 'inline image' : 'inline images'} · ${imageSize(bytes)} optimized</p>` : ''}
-    ${alertLine}<footer class="${actions}">${cancelButton()}<button class="${primary}" type="submit">Send message</button></footer>
+    <fieldset class="grid min-w-0 gap-2" id="send-recipient-selection">
+      <legend class="text-sm font-semibold">Recipients for this send</legend>
+      ${recipients.length ? `<p class="${help}">Uncheck someone to skip this message.${state.overview.preview_mail ? ' Mail preview is on.' : ''}</p>
+        <ul role="list" class="max-h-52 overflow-y-auto rounded-md border border-line px-3 py-1">
+        ${recipients.map(recipient => `<li><label class="flex min-h-8 cursor-pointer items-center gap-2 text-sm wrap-anywhere">
+          <input class="size-4 shrink-0 accent-ruby" type="checkbox" name="send-recipient" value="${escape(recipient.id)}"${excluded.has(recipient.id) ? '' : ' checked'}>
+          ${escape(recipient.email)}</label></li>`).join('')}</ul>` : '<p class="text-sm text-slate">No active and confirmed recipients are available.</p>'}
+      <p class="${help}" id="send-recipient-count" role="status">${count} selected for this send</p>
+    </fieldset>
+    ${alertLine}<footer class="${actions}">${cancelButton()}<button class="${primary}" type="submit"${count ? '' : ' disabled'}>Send message</button></footer>
   </form>`);
 }
 
@@ -1151,8 +1259,13 @@ async function loadList(id, view = 'recipients', navigate = false) {
   state.mailing = null;
   state.section = 'list';
   state.view = state.list?.can_manage ? view : 'recipients';
+  if (state.list?.can_manage && !drafts.has(id)) {
+    const draft = await recoverDraft(draftKey(id));
+    if (draft) drafts.set(id, draft);
+  }
+  if (state.view === 'compose') editorModule ??= await import('/editor.js');
   recipientSelection.clear();
-  const route = state.list ? (state.view === 'activity' ? activityRoute(state.list.id) : `#${state.list.id}`) : location.pathname;
+  const route = state.list ? listRoute(state.list.id, state.view) : location.pathname;
   if (navigate && location.hash !== route) history.pushState(null, '', route);
   else history.replaceState(null, '', route);
   dashboard();
@@ -1209,7 +1322,7 @@ async function refreshDashboard() {
   }
   const preferred = state.overview.lists.find(list => list.id === listId);
   const activity = preferred && view === 'activity';
-  await loadList(preferred?.id ?? state.overview.lists[0]?.id, activity ? 'activity' : 'recipients');
+  await loadList(preferred?.id ?? state.overview.lists[0]?.id, preferred && ['activity', 'compose'].includes(view) ? view : 'recipients');
   if (activity && mailingId && state.list?.can_manage) {
     try {
       await showMailing(mailingId, false);
@@ -1264,11 +1377,14 @@ function focusActivity() {
 
 async function openView(view, draft) {
   if (view === 'compose') editorModule ??= await import('/editor.js');
-  if (draft) drafts.set(state.list.id, draft);
+  if (draft) {
+    drafts.set(state.list.id, draft);
+    queueDraftSave(state.list.id, draft);
+  }
   if (state.view !== view || state.mailing) {
     state.view = view;
     state.mailing = null;
-    history.replaceState(null, '', view === 'activity' ? activityRoute(state.list.id) : `#${state.list.id}`);
+    history.replaceState(null, '', listRoute(state.list.id, view));
     dashboard();
   }
   body.querySelector('[role="tab"][aria-selected="true"]').focus();
@@ -1379,7 +1495,9 @@ body.addEventListener('keydown', event => {
 body.addEventListener('input', event => {
   const input = event.target;
   if (state.list && input instanceof HTMLInputElement && input.form?.id === 'form-compose' && input.name === 'subject') {
-    draftFor(state.list.id).subject = input.value;
+    const draft = draftFor(state.list.id);
+    draft.subject = input.value;
+    queueDraftSave(state.list.id, draft);
   }
 });
 
@@ -1391,6 +1509,39 @@ body.addEventListener('change', event => {
     if (input.checked) selection.add(input.value);
     else selection.delete(input.value);
     syncSelection(scope);
+    return;
+  }
+  if (input.name === 'recipient-active') {
+    const recipient = state.list?.recipients.find(item => item.id === input.value);
+    if (!recipient) return;
+    if (state.busy) {
+      input.checked = Boolean(recipient.active);
+      return;
+    }
+    run(async () => {
+      input.disabled = true;
+      try {
+        const { active } = await api('set-recipient-active', { data: { list_id: state.list.id, id: recipient.id, active: input.checked } });
+        recipient.active = active;
+        dashboard();
+        body.querySelector(`input[name="recipient-active"][value="${CSS.escape(recipient.id)}"]`)?.focus({ preventScroll: true });
+        say(`${recipient.email} is ${active ? 'active' : 'off for future sends'}.`);
+      } finally {
+        input.disabled = false;
+        input.checked = Boolean(recipient.active);
+      }
+    });
+    return;
+  }
+  if (input.name === 'send-recipient' && input.form?.id === 'form-send-mailing') {
+    const form = input.form;
+    const draft = draftFor(state.list.id);
+    const available = [...form.querySelectorAll('input[name="send-recipient"]')];
+    draft.excludedRecipientIds = available.filter(checkbox => !checkbox.checked).map(checkbox => checkbox.value);
+    const count = available.length - draft.excludedRecipientIds.length;
+    form.querySelector('#send-recipient-count').textContent = `${count} selected for this send`;
+    form.querySelector('button[type="submit"]').disabled = count === 0;
+    queueDraftSave(state.list.id, draft);
     return;
   }
   if (state.busy || !state.list || input.form?.id !== 'form-compose') return;
@@ -1453,6 +1604,7 @@ async function saveImageSettings(button, draft) {
     await prepareDraftImage(draft, file, format);
     file.format = format;
     editorModule.changeImage(messageEditor, key, { ...settings, revision: crypto.randomUUID() });
+    await flushDraftSave();
     menu.hidePopover();
     messageEditor.commands.focus(undefined, { scrollIntoView: false });
     say('Image saved.');
@@ -1465,7 +1617,7 @@ async function saveImageSettings(button, draft) {
   }
 }
 
-async function createMailing(draft, listId) {
+async function createMailing(draft, listId, recipientIds) {
   const data = new FormData();
   const proofs = [];
   const images = activeImages(draft);
@@ -1487,7 +1639,7 @@ async function createMailing(draft, listId) {
   }
   data.set('message', JSON.stringify({
     id: draft.id, list_id: listId, subject: draft.subject, html: markup.innerHTML,
-    image_proofs: proofs, attachment_ids: reused.map(file => file.id)
+    image_proofs: proofs, attachment_ids: reused.map(file => file.id), recipient_ids: recipientIds
   }));
   return api('create-mailing', { data });
 }
@@ -1702,7 +1854,7 @@ body.addEventListener('submit', event => {
     }
     if (action === 'delete-list') {
       await api('delete-list', { data: { id: state.list.id } });
-      drafts.delete(state.list.id);
+      await discardDraft(state.list.id);
       dialog.close();
       await refreshDashboard();
       focusHeading();
@@ -1738,7 +1890,10 @@ body.addEventListener('submit', event => {
     if (action === 'purge-database') {
       form.elements.password.value = '';
       await api('purge-database', { data });
+      cancelDraftSave();
       drafts.clear();
+      clearDraftEdits();
+      await clearStoredDrafts().catch(() => {});
       recipientSelection.clear();
       state.list = null;
       dialog.close();
@@ -1752,7 +1907,7 @@ body.addEventListener('submit', event => {
       if (data.public_signup) payload.public_signup = data.public_signup === 'true';
       if (data.admin_id) payload.admin_id = data.admin_id === 'owner' ? null : data.admin_id;
       const result = await api('bulk-lists', { data: payload });
-      if (result.removed) for (const id of ownerSelection) drafts.delete(id);
+      if (result.removed) await Promise.all([...ownerSelection].map(discardDraft));
       dialog.close();
       await refreshOwner('lists');
       say(result.removed ? `${result.removed} lists deleted.` : `${result.updated} lists updated.`);
@@ -1773,7 +1928,7 @@ body.addEventListener('submit', event => {
         await refreshList('recipients');
         body.querySelector('#list-panel')?.focus();
       }
-      say(`${result.added} pending memberships added. ${result.existing} addresses were already on the list.`);
+      say(`${result.added} pending memberships added. ${result.existing} addresses were already on the list.${result.inactive ? ` ${result.inactive} added with sending turned off.` : ''}`);
     }
     if (action === 'bulk-remove') {
       const result = await api('bulk-remove-recipients', { data: { list_id: state.list.id, ids: [...recipientSelection] } });
@@ -1823,26 +1978,38 @@ body.addEventListener('submit', event => {
       draft.html = html;
       draft.id ??= crypto.randomUUID();
       const pending = activeImages(draft).filter(file => !reuseSavedImage(file) && !reviewedUpload(file));
-      if (pending.length) {
-        const review = form.querySelector('button[type="submit"]');
-        form.inert = true;
-        try {
-          for (const [index, file] of pending.entries()) {
-            say(`Optimizing image ${index + 1} of ${pending.length}…`, true);
-            await prepareDraftImage(draft, file);
-          }
-        } finally {
+      const review = form.querySelector('button[type="submit"]');
+      if (pending.length) form.inert = true;
+      try {
+        for (const [index, file] of pending.entries()) {
+          say(`Optimizing image ${index + 1} of ${pending.length}…`, true);
+          await prepareDraftImage(draft, file);
+        }
+      } finally {
+        queueDraftSave(state.list.id, draft);
+        await flushDraftSave();
+        if (pending.length) {
           form.inert = false;
           review.focus({ preventScroll: true });
           say('');
         }
       }
+      state.list = await api('list', { params: { id: state.list.id } });
+      if (!state.list.can_manage) throw new Error('This mailing list is read-only for your account.');
       reviewDialog(draft);
     }
     if (action === 'send-mailing') {
       const draft = draftFor(state.list.id);
-      const { id } = await createMailing(draft, state.list.id);
-      drafts.delete(state.list.id);
+      const recipientIds = new FormData(form).getAll('send-recipient');
+      const recipients = form.querySelector('#send-recipient-selection');
+      recipients.disabled = true;
+      let id;
+      try {
+        ({ id } = await createMailing(draft, state.list.id, recipientIds));
+      } finally {
+        recipients.disabled = false;
+      }
+      await discardDraft(state.list.id);
       dialog.close();
       await processMailing(id);
     }

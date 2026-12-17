@@ -1,10 +1,10 @@
 {
   "name": "seshets-lists",
-  "version": "1.0.0",
+  "version": "0.0.93",
   "private": true,
   "type": "module",
   "engines": {
-    "node": "22.x"
+    "node": "22.13.0"
   },
   "scripts": {
     "demo": "npm run assets && node scripts/dev.mjs --preview-only",

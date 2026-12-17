@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { createClient } from '@libsql/client';
 import { openTursoClient } from '../lib/db.js';
 import { isHostedVercel, loadEnvironment } from '../lib/environment.js';
+import { pauseOverflowRecipients } from '../lib/recipient-limits.js';
 
 const schemaObjects = `SELECT name, type, sql FROM sqlite_schema
   WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY rowid`;
@@ -21,7 +22,11 @@ export async function applyMissingSchema(client, schema) {
       throw new Error(`Existing Turso schema needs a migration for: ${changed.map(object => object.name).join(', ')}.`);
     }
     const missing = expected.rows.filter(({ name }) => !existing.has(name));
-    if (missing.length) await client.batch(missing.map(object => object.sql), 'write');
+    if (missing.length) {
+      const statements = missing.map(object => object.sql);
+      if (missing.some(object => object.name === 'inactive_recipients')) statements.push(pauseOverflowRecipients);
+      await client.batch(statements, 'write');
+    }
     return missing.map(object => object.name);
   } finally {
     template.close();

@@ -15,6 +15,7 @@ const files = new Map([
   ['/styles.css', ['../dist/styles.css', 'text/css; charset=utf-8']],
   ['/editor.js', ['../dist/editor.js', 'text/javascript; charset=utf-8']],
   ['/image-defaults.js', ['image-defaults.js', 'text/javascript; charset=utf-8']],
+  ['/draft-storage.js', ['draft-storage.js', 'text/javascript; charset=utf-8']],
   ['/message-limits.js', ['message-limits.js', 'text/javascript; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']]
 ]);
