@@ -748,6 +748,7 @@ function recipientsView(list, configured) {
     const invite = pending ? `<small class="mt-1 block text-xs font-normal text-slate">${recipient.invite_sent_at ? `Invited ${date(recipient.invite_sent_at)}` : 'Invitation not sent'}</small>` : '';
     const controls = `
       ${recipient.status === 'confirmed' ? '' : `<button class="${quiet}" type="button" id="command-reinvite--${id}" aria-label="${inviteLabel} to ${email}"${configured ? '' : ' disabled'}>${inviteLabel}</button>`}
+      ${recipient.can_resend_admin_invite ? `<button class="${quiet}" type="button" id="command-resend-promotion--${id}" aria-label="Resend admin invitation to ${email}">Resend admin invitation</button>` : ''}
       <button class="${danger}" type="button" id="command-remove--${id}" aria-label="Remove ${email}">Remove</button>`;
     const activeControl = `<label class="inline-flex min-h-11 cursor-pointer items-center gap-2 whitespace-nowrap">
       <input class="size-4 accent-ruby" type="checkbox" name="recipient-active" value="${id}"${recipient.active ? ' checked' : ''}>
@@ -1359,15 +1360,17 @@ function downloadBlob(blob, name) {
 }
 
 async function loadList(id, view = 'recipients', navigate = false) {
-  state.list = id ? await api('list', { params: { id } }) : null;
-  state.mailing = null;
-  state.section = 'list';
-  state.view = state.list?.can_manage ? view : 'recipients';
-  if (state.list?.can_manage && !drafts.has(id)) {
+  const list = id ? await api('list', { params: { id } }) : null;
+  const nextView = list?.can_manage ? view : 'recipients';
+  if (list?.can_manage && !drafts.has(id)) {
     const draft = await recoverDraft(draftKey(id));
     if (draft) drafts.set(id, draft);
   }
-  if (state.view === 'compose') editorModule ??= await import('/editor.js');
+  if (nextView === 'compose') editorModule ??= await import('/editor.js');
+  state.list = list;
+  state.mailing = null;
+  state.section = 'list';
+  state.view = nextView;
   recipientSelection.clear();
   const route = state.list ? listRoute(state.list.id, state.view) : location.pathname;
   if (navigate && location.hash !== route) history.pushState(null, '', route);
@@ -1886,6 +1889,10 @@ body.addEventListener('click', event => {
     if (action === 'add-recipient') inviteDialog();
     if (action === 'import-recipients') importRecipientsDialog();
     if (action === 'reinvite' && recipient) inviteDialog(recipient);
+    if (action === 'resend-promotion' && recipient) {
+      await api('resend-promotion', { data: { list_id: state.list.id, recipient_id: recipient.id } });
+      say('Administrator invitation sent.');
+    }
     if (action === 'remove' && recipient) removeDialog(recipient);
     if (action === 'bulk-remove') confirmChange('Remove selected recipients?',
       `Remove ${recipientSelection.size} recipients from ${state.list.name}? Their other memberships stay in place.`, 'bulk-remove', 'Remove selected recipients');
@@ -2013,12 +2020,26 @@ body.addEventListener('submit', event => {
     if (action === 'promote-member') {
       const scope = data.list_id ? 'recipients' : 'owner';
       const member = selectedRecipient(scope);
-      await api('promote-member', { data });
-      if (member) member.has_admin_account = true;
+      try {
+        await api('promote-member', { data });
+      } catch (error) {
+        if (data.list_id && error.status === 503) {
+          await loadList(data.list_id);
+          const retry = document.getElementById(`command-resend-promotion--${data.recipient_id}`);
+          if (retry) {
+            dialog.close();
+            retry.focus();
+          }
+        }
+        throw error;
+      }
       dialog.close();
-      const selection = scope === 'owner' ? ownerSelection : recipientSelection;
-      selection.clear();
-      syncSelection(scope);
+      if (data.list_id) await loadList(data.list_id);
+      else {
+        if (member) member.has_admin_account = true;
+        ownerSelection.clear();
+        syncSelection(scope);
+      }
       body.querySelector(scope === 'owner' ? '#command-select-all--owner' : '#list-panel')?.focus();
       say(data.list_id ? 'Co-admin invitation sent.' : 'Administrator invitation sent.');
     }
