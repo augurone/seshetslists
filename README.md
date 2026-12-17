@@ -160,6 +160,8 @@ Both owners can use **Owner → Administrators → Download recovery log** to ge
 
 Open **Owner → Backup** to download a versioned JSON snapshot. It contains recipient data, admin password hashes, list settings, images, and delivery history. Keep it private. Environment configuration, mailbox passwords, the owner’s password, and temporary account links stay outside the snapshot.
 
+The primary app owner can select **Purge database** on that page and confirm with their current password. This empties the connected database of app records, including administrator accounts, the co-owner slot, and recovery logs. The owner can sign in again with the configured password and restore a saved backup. If Preview and Production use the same Turso database, the purge affects both.
+
 Restore into an empty database from **Owner → Backup**. The dashboard accepts JSON backups up to 64 MiB and uploads them in batches. The app applies the data in a single transaction after it receives the whole backup. The production deployment workflow creates the tables used by the restore controls.
 
 For larger files, point `.env.production` at the empty Turso database and use the command below. To restore locally, point `.env.local` at a new SQLite file and add `--local`.

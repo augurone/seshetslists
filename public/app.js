@@ -411,7 +411,12 @@ function ownerBackup() {
       ${alertLine}<output class="${help} empty:sr-only"></output>
       <button class="${secondary} justify-self-start" type="submit">Restore backup</button>
     </form>
-  </section>`;
+  </section>
+  ${state.user.primary ? `<section class="${panel} mt-5 p-5 sm:p-6" aria-labelledby="owner-purge-title">
+    <h2 id="owner-purge-title" class="${sectionTitle}">Purge database</h2>
+    <p class="${help} mt-2">Delete all app data from the database connected to this deployment. Download a backup first if you may need to restore your data.</p>
+    <button class="${danger} mt-4" type="button" id="command-purge-database" aria-haspopup="dialog">Purge database</button>
+  </section>` : ''}`;
 }
 
 async function restoreRequest(action, data) {
@@ -865,6 +870,16 @@ function confirmChange(title, description, action, label) {
   openDialog(title, `<form class="${formStack}" id="form-${action}">
     <p class="wrap-anywhere">${escape(description)}</p>
     ${alertLine}<footer class="${actions}">${cancelButton()}<button class="${danger}" type="submit">${label}</button></footer>
+  </form>`);
+}
+
+function purgeDatabaseDialog() {
+  openDialog('Purge the database?', `<form class="${formStack}" id="form-purge-database">
+    <p>This deletes every list, recipient, message, image, delivery report, administrator account, and log. The app owner can still sign in and restore a backup.</p>
+    <label class="${field}">App owner password
+      <input class="${input}" name="password" type="password" autocomplete="current-password" required>
+    </label>
+    ${alertLine}<footer class="${actions}">${cancelButton()}<button class="${danger}" type="submit">Purge database</button></footer>
   </form>`);
 }
 
@@ -1545,6 +1560,7 @@ body.addEventListener('click', event => {
       </form>`);
     }
     if (action === 'export-backup') downloadBlob(await api('export-backup', { file: true }), 'seshets-lists-backup.json');
+    if (action === 'purge-database') purgeDatabaseDialog();
     if (action === 'export-recovery-log') downloadBlob(await api('export-recovery-log', { file: true }), 'seshets-lists-recovery-log.json');
     if (action === 'select-all' || action === 'clear-selection') {
       const selection = id === 'recipients' ? recipientSelection : ownerSelection;
@@ -1718,6 +1734,16 @@ body.addEventListener('submit', event => {
       } finally {
         progress.value = '';
       }
+    }
+    if (action === 'purge-database') {
+      form.elements.password.value = '';
+      await api('purge-database', { data });
+      drafts.clear();
+      recipientSelection.clear();
+      state.list = null;
+      dialog.close();
+      await refreshOwner('backup');
+      say('Database purged.');
     }
     if (action === 'owner-edit-lists' || action === 'owner-delete-lists') {
       const payload = { ids: [...ownerSelection], operation: action === 'owner-edit-lists' ? 'update' : 'delete' };
