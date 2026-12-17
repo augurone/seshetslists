@@ -62,7 +62,7 @@ const dateFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }
 const timeFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const date = value => dateFormatter.format(new Date(value * 1000));
 const dateTime = value => value ? `<time datetime="${new Date(value * 1000).toISOString()}">${timeFormatter.format(new Date(value * 1000))}</time>` : '—';
-const deliveryProvider = () => state.overview.preview_mail ? 'the mail preview' : 'DreamHost';
+const deliveryProvider = () => state.overview.preview_mail ? 'the mail preview' : 'the SMTP server';
 const richText = 'wrap-anywhere leading-relaxed [&_a]:text-oxblood [&_a]:underline [&_blockquote]:my-3 [&_blockquote]:border-s-2 [&_blockquote]:border-goldenrod [&_blockquote]:ps-3 [&_h2]:my-3 [&_h2]:font-display [&_h2]:text-2xl [&_h3]:my-2 [&_h3]:font-display [&_h3]:text-xl [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:ps-6 [&_p+p]:mt-2 [&_ul]:my-2 [&_ul]:list-disc [&_ul]:ps-6';
 const formatButton = `${quiet} aria-pressed:bg-parchment aria-pressed:text-oxblood`;
 const activityRoute = (listId, id) => `#${listId}/activity${id ? `/${id}` : ''}`;
@@ -209,7 +209,7 @@ function dashboard() {
   const { list, user } = state;
   const showingAddresses = state.section === 'addresses';
   const showingOwner = state.section === 'owner';
-  pageTitle(showingOwner ? ownerPages[state.ownerPage] : showingAddresses ? 'Email addresses' : (state.mailing?.subject ?? list?.name ?? 'Mailing lists'));
+  pageTitle(showingOwner ? ownerPages[state.ownerPage] : showingAddresses ? 'System Settings' : (state.mailing?.subject ?? list?.name ?? 'Mailing lists'));
   renderPage(`<header class="col-span-full flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-b border-line bg-header px-4 py-3 sm:px-[max(2rem,calc((100%_-_76rem)/2))] sm:py-5">
       ${brand}
       <nav class="min-w-0 max-w-full" aria-label="Administration">
@@ -384,7 +384,7 @@ function emptyView() {
     <section aria-labelledby="empty-title" class="mt-7 rounded-xl border border-line border-l-goldenrod bg-paper px-5 py-7 shadow-sheet sm:px-8 sm:py-9">
       <h2 id="empty-title" class="${sectionTitle}">${configured ? 'Create your first list' : 'Set up your email addresses'}</h2>
       <p class="${subtitle}">${configured ? 'Choose a no-reply From mailbox and a Reply-to forwarder for the list.'
-        : 'An app owner needs to configure a DreamHost no-reply mailbox and a reply forwarder.'}</p>
+        : 'An app owner needs to configure a no-reply mailbox and a reply forwarder.'}</p>
       ${configured || state.user?.role === 'owner' ? `<button class="${configured ? primary : secondary} mt-5" type="button" id="command-${configured ? 'new-list' : 'addresses'}--empty">${configured ? 'Create list' : 'View email addresses'}</button>` : ''}
     </section>`;
 }
@@ -401,14 +401,25 @@ function addressPanel(id, title, addresses, variable) {
 }
 
 function addressesView() {
+  const { smtp, preview_mail: previewMail, address_config_error: addressError, senders, forwarders } = state.overview;
+  const transport = [
+    ['Delivery mode', previewMail ? 'Mail preview' : 'SMTP'], ['SMTP host', smtp.host],
+    ['Port', smtp.port], ['Encryption', smtp.security === 'tls' ? 'Implicit TLS' : 'STARTTLS (required)']
+  ];
   return `<header>
-    ${heading('Email addresses')}
-    <p class="${subtitle}">From mailboxes and Reply-to forwarders come from the server configuration.</p>
+    ${heading('System Settings')}
+    <p class="${subtitle}">Mail settings come from the server environment.</p>
   </header>
-  ${state.overview.address_config_error ? `<p class="${notice}">${escape(state.overview.address_config_error)}</p>` : ''}
-  <div class="mt-7 grid gap-4 sm:grid-cols-2 sm:gap-5">
-    ${addressPanel('from-addresses', 'From mailboxes', state.overview.senders, 'DREAMHOST_SENDERS')}
-    ${addressPanel('reply-addresses', 'Reply-to forwarders', state.overview.forwarders, 'DREAMHOST_REPLY_FORWARDERS')}
+  ${addressError ? `<p class="${notice}">${escape(addressError)}</p>` : ''}
+  <section class="${panel} mt-7" aria-labelledby="mail-transport-title">
+    <h2 id="mail-transport-title" class="${sectionTitle} border-b border-line bg-linear-to-br from-paper to-parchment/60 px-5 py-5">Mail transport</h2>
+    <dl class="grid gap-x-6 gap-y-4 px-5 py-5 text-sm sm:grid-cols-2">
+      ${transport.map(([label, value]) => `<div><dt class="font-semibold text-slate">${label}</dt><dd class="mt-1 wrap-anywhere">${escape(value)}</dd></div>`).join('')}
+    </dl>
+  </section>
+  <div class="mt-4 grid gap-4 sm:mt-5 sm:grid-cols-2 sm:gap-5">
+    ${addressPanel('from-addresses', 'From mailboxes', senders, 'MAIL_SENDERS')}
+    ${addressPanel('reply-addresses', 'Reply-to forwarders', forwarders, 'MAIL_REPLY_FORWARDERS')}
   </div>`;
 }
 
@@ -624,9 +635,9 @@ function listView(list) {
   </section>
   ${list.can_manage ? `
   ${configured ? '' : `<p class="${notice}">Sending is paused. Choose a configured From mailbox and Reply-to forwarder in List settings.</p>`}
-  <div class="mt-6 flex flex-wrap gap-x-3 border-b border-line px-1 sm:mt-8 sm:gap-x-6" role="tablist" aria-label="List views">
+  <nav class="mt-6 flex flex-wrap gap-x-3 border-b border-line px-1 sm:mt-8 sm:gap-x-6" role="tablist" aria-label="List views">
     ${views.map(([key, label]) => `<button id="tab-${key}" class="min-h-11 border-b-2 border-transparent px-2.5 text-sm font-semibold text-slate hover:text-ink aria-selected:border-ruby aria-selected:text-oxblood" type="button" role="tab" aria-selected="${key === state.view}" aria-controls="list-panel"${key === state.view ? '' : ' tabindex="-1"'}>${label}</button>`).join('')}
-  </div>
+  </nav>
   ${state.view === 'compose' ? composeView(list, confirmed, configured) : state.view === 'activity' ? activityView(list) : recipientsView(list, configured)}` : readOnlyRoster(list)}`;
 }
 
