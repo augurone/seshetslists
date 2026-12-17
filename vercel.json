@@ -1,12 +1,13 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "buildCommand": "npm run build",
+  "buildCommand": "npm run build:vercel",
   "outputDirectory": "dist",
-  "git": { "deploymentEnabled": { "main": false } },
+  "env": { "NODE_OPTIONS": "--experimental-require-module" },
   "functions": { "api/mail.js": { "maxDuration": 90 } },
   "rewrites": [
     { "source": "/subscribe", "destination": "/index.html" },
+    { "source": "/confirm/:token", "destination": "/index.html" },
     { "source": "/api/subscribe", "destination": "/api/mail?action=subscribe" },
     { "source": "/privacy", "destination": "/index.html" },
     { "source": "/unsubscribe", "destination": "/index.html" },

@@ -66,6 +66,14 @@ CREATE TABLE IF NOT EXISTS recipients (
 
 CREATE INDEX IF NOT EXISTS recipients_by_email ON recipients (email_id);
 
+CREATE TABLE IF NOT EXISTS public_signup_memberships (
+  recipient_id TEXT PRIMARY KEY NOT NULL REFERENCES recipients(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS inactive_recipients (
+  recipient_id TEXT PRIMARY KEY NOT NULL REFERENCES recipients(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS mailings (
   id TEXT PRIMARY KEY NOT NULL,
   list_id TEXT NOT NULL REFERENCES lists(id),
