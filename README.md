@@ -58,16 +58,39 @@ Open [http://localhost:3000](http://localhost:3000) and sign in with your config
 
 `npm run dev`, `npm run demo`, and `npm run build` compile Tailwind and bundle the rich-text editor. Run `npm run css -- --watch` or `npm run editor -- --watch` in another terminal to rebuild the asset you’re editing. The palette is defined in `styles/tailwind.css` and follows the warm theme on the [College & Temple of Thelema website](https://thelema.org/).
 
-### Configuration priority
+### What to configure
 
-The app reads process variables first, then `.env`, then the matching override file. The last value wins, including for the sender and reply-to lists.
+`.env.local` is the complete local configuration. Start with `.env.example`, which lists every application setting. The app reads the matching file over the process environment. Restart the server after edits.
 
-| Runtime | Override file |
+| Runtime | Configuration |
 | --- | --- |
 | `npm run dev` or `vercel dev` | `.env.local` |
-| Hosted Vercel or `NODE_ENV=production` | `.env.production` |
+| Hosted Vercel | The project’s **Production** environment variables |
+| Manual Turso setup, restore, or local `NODE_ENV=production` | `.env.production` when running those commands locally |
 
-Put shared values in `.env` and only the differences in the override files. Restart the server after an edit. Hosted Vercel uses the project’s environment variables because private `.env` files stay outside the deployment. [Vercel environment variables](https://vercel.com/docs/environment-variables)
+Copy the same template if you need a local `.env.production` for manual setup or restore. [Vercel environment variables](https://vercel.com/docs/environment-variables)
+
+| Variable | Local dev | Vercel production |
+| --- | --- | --- |
+| `APP_ORIGIN` | `http://localhost:3000` | Optional override for the app’s public HTTPS origin, with no trailing slash |
+| `PORT` | Optional. Leave blank to use the port in `APP_ORIGIN`. | Vercel handles the listen port |
+| `TURSO_DATABASE_URL` | `file:seshets-lists.sqlite` | The hosted Turso database URL |
+| `TURSO_AUTH_TOKEN` | Leave unset with SQLite | A token for that Turso database |
+| `ADMIN_PASSWORD` | Set the app owner’s local password | Set an owner password of at least 16 characters |
+| `APP_SECRET` | Generate a separate secret with `openssl rand -hex 32` | Generate a production secret and keep it stable for existing links |
+| `OWNER_NAME` | Optional name shown in admin invitations | Optional name shown in admin invitations |
+| `OWNER_EMAIL` | Optional email the app owner can sign in with | Optional email the app owner can sign in with |
+| `MAIL_TRANSPORT` | `preview` to log email in the dev terminal | `smtp` for live DreamHost delivery |
+| `DREAMHOST_SENDERS` | JSON object mapping From addresses to passwords. Preview accepts fake passwords. | Actual DreamHost no-reply mailbox addresses and passwords |
+| `DREAMHOST_REPLY_FORWARDERS` | JSON array of Reply-to addresses | Actual DreamHost forward-only addresses |
+
+The From and Reply-to settings are needed to create lists and send mail.
+
+List one mailbox per line in the single-quoted `DREAMHOST_SENDERS` JSON object in `.env.local`. In Vercel, enter the JSON object as the value of a sensitive `DREAMHOST_SENDERS` variable. Create the mailbox in DreamHost first, then update the variable and redeploy. [Vercel sensitive variables](https://vercel.com/docs/environment-variables/sensitive-environment-variables)
+
+With Vercel system variables enabled, the app uses `VERCEL_PROJECT_PRODUCTION_URL` on production and `VERCEL_URL` on previews. An explicit `APP_ORIGIN` takes precedence. The selected origin is used for email links, signup QR codes, and form submissions. [Vercel system environment variables](https://vercel.com/docs/environment-variables/system-environment-variables)
+
+The public `/privacy` route and personalized `/unsubscribe` links open the same screen. A personalized link includes the token needed to unsubscribe directly on that screen.
 
 ### Test email locally
 
@@ -76,7 +99,9 @@ Set `MAIL_TRANSPORT=preview` in `.env.local` to see outgoing messages in the ter
 ```dotenv
 MAIL_TRANSPORT=preview
 TURSO_DATABASE_URL=file::memory:
-DREAMHOST_SENDERS='{"no-reply@example.test":"preview-only"}'
+DREAMHOST_SENDERS='{
+  "no-reply@example.test": "preview-only"
+}'
 DREAMHOST_REPLY_FORWARDERS='["replies@example.test"]'
 ```
 
@@ -107,18 +132,7 @@ For the app owner’s local password, update `ADMIN_PASSWORD` in `.env.local` an
 
 1. Import the workspace repository into Vercel. Set **Root Directory** to `seshets-lists` and use the **Other** framework preset. The app uses a Node.js function for the API and sends through DreamHost on port 587. [Vercel project configuration](https://vercel.com/docs/builds/configure-a-build#root-directory) · [Vercel SMTP support](https://vercel.com/kb/guide/serverless-functions-and-smtp)
 2. Add the Turso Cloud Marketplace integration to the project and create a database. The integration supplies `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` for Vercel. Use credentials for the same database in GitHub Actions. [Turso Cloud on Vercel](https://vercel.com/marketplace/tursocloud/database)
-3. Set the remaining **Production** environment variables before deploying.
-
-   | Variable | Value |
-   | --- | --- |
-   | `APP_ORIGIN` | The stable public HTTPS URL, such as `https://lists.example.com`, with no trailing slash |
-   | `ADMIN_PASSWORD` | The app owner’s sign-in password. Production requires at least 16 characters. Generate one with `openssl rand -hex 32`. |
-   | `OWNER_NAME` and `OWNER_EMAIL` | Optional owner identity. The name appears in administrator invitations. The email can be used with `ADMIN_PASSWORD` to sign in. |
-   | `APP_SECRET` | A separate value from `openssl rand -hex 32`. Keep it stable so previously issued recipient links continue to work. |
-   | `DREAMHOST_SENDERS` | A JSON object mapping each allowed no-reply address to its DreamHost mailbox password. Example `{"no-reply@example.com":"mailbox-password"}` |
-   | `DREAMHOST_REPLY_FORWARDERS` | A JSON array of allowed forward-only addresses. Example `["updates-replies@example.com","events-replies@example.com"]` |
-   | `MAIL_TRANSPORT` | `smtp` for DreamHost delivery or `preview` for server-log previews. Defaults to `smtp`. |
-
+3. Set the variables in the [Vercel production column](#what-to-configure) in your project’s **Production** environment.
 4. In GitHub, add `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`, and `VERCEL_TOKEN` as secrets in the `production` environment. The Turso token needs permission to create schema objects. The production workflow runs on product changes pushed to `main` and can also be started from **Actions → Deploy Seshet's Lists to Vercel**. It checks the Turso schema before deploying to Vercel. [Vercel CLI authentication](https://vercel.com/docs/cli/global-options)
 5. Create a list and choose its **From mailbox** and **Reply-to forwarder**. The dashboard offers only configured addresses and the server requires both addresses to be in their respective configuration when saving a list or sending mail. Update the environment variables and redeploy to change the address choices.
 
@@ -126,7 +140,7 @@ For the app owner’s local password, update `ADMIN_PASSWORD` in `.env.local` an
 
 The workflow creates missing tables and indexes in one transaction, including on an empty database. A matching schema requires only a read. If an existing definition differs, the workflow stops before deploy so that object can be explicitly migrated. To run the same check manually, put the Turso credentials in `.env.production` and run `npm run db:setup` from the product directory. Local SQLite applies the schema when the app starts.
 
-Open the production URL you used for `APP_ORIGIN`. Recipients need public access to signup, confirmation and unsubscribe links. Vercel’s Standard Protection leaves the production domain accessible while Seshet's Lists handles admin sign-in. [Vercel Deployment Protection](https://vercel.com/docs/deployment-protection#standard-protection)
+Open the production domain Vercel assigns or the public URL you set in `APP_ORIGIN`. Recipients need public access to signup, confirmation and unsubscribe links. Vercel’s Standard Protection leaves the production domain accessible while Seshet's Lists handles admin sign-in. [Vercel Deployment Protection](https://vercel.com/docs/deployment-protection#standard-protection)
 
 ## People and permissions
 
@@ -162,5 +176,5 @@ Keep the original `APP_SECRET` when restoring an existing deployment so its prev
 - Images start left-aligned with text wrapped, at their optimized size within the space available. Click an image to change alignment, unwrap text, set a width or height with the aspect ratio preserved, add alt text, or enter an optional link URL. A linked image fills its link wrapper, which carries the layout settings. The shared defaults and Tailwind utilities live in `public/image-defaults.js`.
 - In **Activity**, open a message subject to see the original content with inline images, download the optimized files, and check the per-recipient delivery report. Resume pending deliveries from that report or choose **Create new message from this** to start a fresh draft with the same text and image placement. If SMTP delivery is uncertain, check the report before sending another copy.
 - Each list holds up to 93 pending or confirmed addresses. Removing or unsubscribing an address frees a spot. The app also budgets up to 93 attempts per sending mailbox per rolling hour, including invitations. DreamHost allows 100 authenticated SMTP recipients per hour per mailbox, 100 recipients per message, and up to 40 MB per encoded message. Apps that authenticate through the same mailbox share its hourly budget. [DreamHost SMTP quotas](https://help.dreamhost.com/hc/en-us/articles/215730437-SMTP-quota-limits)
-- `/unsubscribe` contains the privacy notice. A personalized link in an invitation or announcement also shows **Unsubscribe from this list** and **Unsubscribe from all lists**. Each option takes effect directly on that page. The first removes one membership. The second deletes the address and every membership. Mailing totals survive either removal with anonymous delivery records. You can also use **Remove** in the dashboard to remove a single membership. Monitor the sending mailbox for bounce notifications and remove undeliverable addresses. [DreamHost’s mailing practices](https://www.dreamhost.com/legal/anti-spam-policy/#mailing-practices)
+- `/privacy` contains the privacy notice. A personalized `/unsubscribe` link in an invitation or announcement opens the same screen and shows **Unsubscribe from this list** and **Unsubscribe from all lists**. Each option takes effect directly on that page. The first removes one membership. The second deletes the address and every membership. Mailing totals survive either removal with anonymous delivery records. You can also use **Remove** in the dashboard to remove a single membership. Monitor the sending mailbox for bounce notifications and remove undeliverable addresses. [DreamHost’s mailing practices](https://www.dreamhost.com/legal/anti-spam-policy/#mailing-practices)
 - The administrator dashboard uses browser session storage for sign-in. Subscriber pages require no sign-in and the app sets no cookies.

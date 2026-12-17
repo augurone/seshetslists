@@ -8,6 +8,7 @@
   "rewrites": [
     { "source": "/subscribe", "destination": "/index.html" },
     { "source": "/api/subscribe", "destination": "/api/mail?action=subscribe" },
+    { "source": "/privacy", "destination": "/index.html" },
     { "source": "/unsubscribe", "destination": "/index.html" },
     { "source": "/api/unsubscribe", "destination": "/api/mail?action=unsubscribe" }
   ],

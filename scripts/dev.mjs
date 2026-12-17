@@ -9,6 +9,7 @@ import { loadEnvironment } from '../lib/environment.js';
 const files = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/subscribe', ['index.html', 'text/html; charset=utf-8']],
+  ['/privacy', ['index.html', 'text/html; charset=utf-8']],
   ['/unsubscribe', ['index.html', 'text/html; charset=utf-8']],
   ['/favicon.ico', ['favicon.ico', 'image/x-icon']],
   ['/styles.css', ['../dist/styles.css', 'text/css; charset=utf-8']],
@@ -62,7 +63,7 @@ async function runLocal() {
     }
   }
   const app = await createApp(env);
-  const port = Number(env.PORT ?? (new URL(app.origin).port || 3000));
+  const port = Number(env.PORT?.trim() || new URL(app.origin).port || 3000);
   const server = startServer({ handler: app.handler, port });
   server.on('close', app.close);
   if (env.MAIL_TRANSPORT === 'preview') console.log('Mail preview is enabled. Links appear in the email previews below.');
