@@ -1,0 +1,25 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "git": { "deploymentEnabled": { "main": false } },
+  "functions": { "api/mail.js": { "maxDuration": 90 } },
+  "rewrites": [
+    { "source": "/subscribe", "destination": "/index.html" },
+    { "source": "/api/subscribe", "destination": "/api/mail?action=subscribe" },
+    { "source": "/unsubscribe", "destination": "/index.html" },
+    { "source": "/api/unsubscribe", "destination": "/api/mail?action=unsubscribe" }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "Content-Security-Policy", "value": "default-src 'self'; img-src 'self' blob:; base-uri 'none'; object-src 'none'; form-action 'self'; frame-ancestors 'none'" },
+        { "key": "Referrer-Policy", "value": "no-referrer" },
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow" }
+      ]
+    }
+  ]
+}

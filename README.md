@@ -1,0 +1,166 @@
+# Seshet's Lists
+
+```text
+                                 .-^-.
+                            _..-'     '-.._
+       .----.             .'       |       '.
+     .'      '-.         /      \  |  /      \
+                \        |     --\ * /--     |
+                |               .' | '.
+                |                  |
+                |                  |
+                |              .---+---.
+                |       _.-' .'========='-.
+                |   _.-'     /  <(o)>  /\::\
+                |.-'        /_        /  \::\
+                | /\         '=,     |\  |:::|
+                |(  )          '.__  ||  |:::|
+                | \/               | ||  |:::|
+                | ||          _.---' ||  |:::|
+                | ||        .'o*o\\\ || /o*o|
+                |  \       / o o \V/ ||/o o/|
+                |   \     /==//\  |  /==/ /_|
+                |    \___/__/  \  | /  / /
+              _.-\__     _/     \_.'/ / /
+             (___)==\---'         /  / /
+                |    '-----------'__/-/
+                |                /== /|
+                |               /o \/o|
+                |              /= o| o \
+                |             / /o |/o  |
+                |             |/o \|  o |
+                |             / o  |/ o |
+                |             |  o\| o  |
+                |             | o  |/ o |
+                |            / o  \| o  |
+                |            | o   |/ o \
+                |           /     \|     \
+                |          /       |      \
+               /\         /     |==+=|     \
+              /  \      _/      |====|      \_
+             ( () )           __|____|
+              '--'        _.-'        \
+              _||_       (_____________/
+```
+
+Seshet's Lists is a password-protected mailing-list dashboard for Vercel. Create lists, choose a configured DreamHost no-reply mailbox and reply forwarder for each list, invite recipients, and send rich-text announcements with inline images. Each recipient gets an individual email and a personal link to `/unsubscribe`.
+
+## Run locally
+
+From the `seshets-lists` directory, copy `.env.example` to `.env.local`. It defaults to local SQLite and mail preview at `http://localhost:3000`. Set a local `ADMIN_PASSWORD` and generate a separate signing secret for `APP_SECRET` with `openssl rand -hex 32`, then start the app with Node.js 22.
+
+```sh
+npm ci
+npm run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000) and sign in with your configured `ADMIN_PASSWORD`. Set `APP_ORIGIN` in `.env.local` to use another local port.
+
+`npm run dev`, `npm run demo`, and `npm run build` compile Tailwind and bundle the rich-text editor. Run `npm run css -- --watch` or `npm run editor -- --watch` in another terminal to rebuild the asset you’re editing. The palette is defined in `styles/tailwind.css` and follows the warm theme on the [College & Temple of Thelema website](https://thelema.org/).
+
+### Configuration priority
+
+The app reads process variables first, then `.env`, then the matching override file. The last value wins, including for the sender and reply-to lists.
+
+| Runtime | Override file |
+| --- | --- |
+| `npm run dev` or `vercel dev` | `.env.local` |
+| Hosted Vercel or `NODE_ENV=production` | `.env.production` |
+
+Put shared values in `.env` and only the differences in the override files. Restart the server after an edit. Hosted Vercel uses the project’s environment variables because private `.env` files stay outside the deployment. [Vercel environment variables](https://vercel.com/docs/environment-variables)
+
+### Test email locally
+
+Set `MAIL_TRANSPORT=preview` in `.env.local` to see outgoing messages in the terminal. Your From and Reply-to choices still come from configuration. You can use these sample values for a local test.
+
+```dotenv
+MAIL_TRANSPORT=preview
+TURSO_DATABASE_URL=file::memory:
+DREAMHOST_SENDERS='{"no-reply@example.test":"preview-only"}'
+DREAMHOST_REPLY_FORWARDERS='["replies@example.test"]'
+```
+
+Use `npm run dev` with these settings. `npm run demo` reads the same files and defaults to preview mail when `MAIL_TRANSPORT` is unset. If your configuration explicitly selects SMTP, set `MAIL_TRANSPORT=preview` to run the demo.
+
+1. Click **New list**, enter a name and description, and use the provided From mailbox and Reply-to forwarder. Enable **Allow public signups** if you want to test the signup form and QR code.
+2. Click **Add recipient** and enter `test@example.test`. Copy the confirmation URL from the terminal, open it, and click **Confirm subscription**. Refresh the dashboard to see the recipient marked **Confirmed**.
+3. To test public signup, open **Signup link & QR**, download the QR, and use **Open form** to subscribe with a second test address. Confirm from the URL printed in the terminal. The local QR targets the computer running the demo.
+4. In **Compose**, choose **Insert image**, paste an image, or drop a file inside the editable message area. All three insert at the current text cursor. Click an image to open its settings and choose **Save image** to optimize it. Select an image and press **Enter** for its settings or **Delete** to remove it. Choose **Review & send** to check the full message and prepare any remaining images. Open the subject in **Activity** to see the message and each recipient’s status.
+5. Open the unsubscribe link and select **Unsubscribe from this list**. Refresh the dashboard to see the recipient removed. To test the other option, join a second list with the same address and use the original link to select **Unsubscribe from all lists**.
+
+To test live DreamHost delivery locally, use `MAIL_TRANSPORT=smtp` and your actual DreamHost addresses and mailbox passwords. Invite an inbox you control, open its links on the computer running the app, and reply to a test announcement to verify forwarding.
+
+### Test password reset locally
+
+1. With `MAIL_TRANSPORT=preview`, sign in as the app owner and invite a test admin from **Owner → Administrators**.
+2. Open the invitation link printed in the terminal and set a password. Sign out, choose **Reset password**, and enter that admin’s email address.
+3. Open the reset link from the new email preview in the terminal, set a new password, and sign in with it. The reset link works once.
+
+For the app owner’s local password, update `ADMIN_PASSWORD` in `.env.local` and restart `npm run dev`.
+
+## Set up DreamHost
+
+1. In **Mail → Manage Email**, create or choose a fully hosted no-reply mailbox, such as `no-reply@example.com`. Its email and mailbox password are the SMTP login. Seshet's Lists connects to `smtp.dreamhost.com` on port 587 using STARTTLS. [DreamHost mailbox setup](https://help.dreamhost.com/hc/en-us/articles/217139407-Add-or-delete-an-email-address), [DreamHost SMTP settings](https://help.dreamhost.com/hc/en-us/articles/214918038-Email-client-configuration-overview)
+2. Create a **Forward-only** address such as `updates-replies@example.com` and assign it a destination in DreamHost. Recipients’ email clients address replies to that forwarder. DreamHost then delivers the replies to your chosen inbox. [DreamHost forward-only setup](https://help.dreamhost.com/hc/en-us/articles/215724207-Add-a-forward-only-email-address)
+
+## Deploy to Vercel with Turso
+
+1. Import the workspace repository into Vercel. Set **Root Directory** to `seshets-lists` and use the **Other** framework preset. The app uses a Node.js function for the API and sends through DreamHost on port 587. [Vercel project configuration](https://vercel.com/docs/builds/configure-a-build#root-directory) · [Vercel SMTP support](https://vercel.com/kb/guide/serverless-functions-and-smtp)
+2. Add the Turso Cloud Marketplace integration to the project and create a database. The integration supplies `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` for Vercel. Use credentials for the same database in GitHub Actions. [Turso Cloud on Vercel](https://vercel.com/marketplace/tursocloud/database)
+3. Set the remaining **Production** environment variables before deploying.
+
+   | Variable | Value |
+   | --- | --- |
+   | `APP_ORIGIN` | The stable public HTTPS URL, such as `https://lists.example.com`, with no trailing slash |
+   | `ADMIN_PASSWORD` | The app owner’s sign-in password. Production requires at least 16 characters. Generate one with `openssl rand -hex 32`. |
+   | `OWNER_NAME` and `OWNER_EMAIL` | Optional owner identity. The name appears in administrator invitations. The email can be used with `ADMIN_PASSWORD` to sign in. |
+   | `APP_SECRET` | A separate value from `openssl rand -hex 32`. Keep it stable so previously issued recipient links continue to work. |
+   | `DREAMHOST_SENDERS` | A JSON object mapping each allowed no-reply address to its DreamHost mailbox password. Example `{"no-reply@example.com":"mailbox-password"}` |
+   | `DREAMHOST_REPLY_FORWARDERS` | A JSON array of allowed forward-only addresses. Example `["updates-replies@example.com","events-replies@example.com"]` |
+   | `MAIL_TRANSPORT` | `smtp` for DreamHost delivery or `preview` for server-log previews. Defaults to `smtp`. |
+
+4. In GitHub, add `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`, and `VERCEL_TOKEN` as secrets in the `production` environment. The Turso token needs permission to create schema objects. The production workflow runs on product changes pushed to `main` and can also be started from **Actions → Deploy Seshet's Lists to Vercel**. It checks the Turso schema before deploying to Vercel. [Vercel CLI authentication](https://vercel.com/docs/cli/global-options)
+5. Create a list and choose its **From mailbox** and **Reply-to forwarder**. The dashboard offers only configured addresses and the server requires both addresses to be in their respective configuration when saving a list or sending mail. Update the environment variables and redeploy to change the address choices.
+
+6. Invite an address you control, click **Confirm subscription**, send a test message from **Compose**, and reply to it to check DreamHost’s forwarding.
+
+The workflow creates missing tables and indexes in one transaction, including on an empty database. A matching schema requires only a read. If an existing definition differs, the workflow stops before deploy so that object can be explicitly migrated. To run the same check manually, put the Turso credentials in `.env.production` and run `npm run db:setup` from the product directory. Local SQLite applies the schema when the app starts.
+
+Open the production URL you used for `APP_ORIGIN`. Recipients need public access to signup, confirmation and unsubscribe links. Vercel’s Standard Protection leaves the production domain accessible while Seshet's Lists handles admin sign-in. [Vercel Deployment Protection](https://vercel.com/docs/deployment-protection#standard-protection)
+
+## People and permissions
+
+- **Recipients** use signup, confirmation, and unsubscribe links. These public pages are excluded from indexing and require no dashboard account.
+- **Administrators** sign in with the email address their invitation was sent to and a password they set. The invite shows the recipient’s name and read-only email address. **Reset password** sends a one-time link to an established admin account.
+- The **primary list admin** and assigned **co-admins** have equal list permissions. They can edit or delete the list, manage co-admins, manage recipients, and send mail. All signed-in admins can read every recipient roster and view or duplicate list settings. A duplicate starts private under the admin who made it, with an empty roster and history.
+- **App owners** can invite or remove admins, transfer lists, and bulk-edit the Lists and Recipients tables. The app owner can assign one existing administrator to the **Co-owner** slot. Both owners can access **Email addresses** and backups. Only the primary owner controls the co-owner slot.
+- In a managed list, **Import emails** accepts comma- or newline-separated addresses. Imports create pending memberships. Use **Send invitations** on selected pending recipients to request confirmation, or **Remove selected** to remove memberships from just that list.
+
+Both owners can use **Owner → Administrators → Download recovery log** to get a JSON history of administrator password reset requests. It lists the timestamp, email when valid, outcome, and whether a link was generated. Logs begin when the schema is upgraded and are separate from the backup file. Reset screens show the same confirmation regardless of account eligibility.
+
+## Backup and restore
+
+Open **Owner → Backup** to download a versioned JSON snapshot. It contains recipient data, admin password hashes, list settings, images, and delivery history. Keep it private. Environment configuration, mailbox passwords, the owner’s password, and temporary account links stay outside the snapshot.
+
+Restore into an empty database from **Owner → Backup**. The dashboard accepts JSON backups up to 64 MiB and uploads them in batches. The app applies the data in a single transaction after it receives the whole backup. The production deployment workflow creates the tables used by the restore controls.
+
+For larger files, point `.env.production` at the empty Turso database and use the command below. To restore locally, point `.env.local` at a new SQLite file and add `--local`.
+
+```sh
+npm run db:restore -- /path/to/seshets-lists-backup.json
+```
+
+Keep the original `APP_SECRET` when restoring an existing deployment so its previously issued subscription links stay valid.
+
+## Send and manage a list
+
+- The database stores each unique email address once. Each membership has its own confirmation, so an address can join several lists independently.
+- Enable **Allow public signups** in List settings for any list you want to share. Then select **Signup link & QR** to copy its public `/subscribe` link or download a PNG. Scanning the QR opens that list’s form, and the recipient joins after confirming by email. Public signup is off by default. Turning it off closes the form to new requests, including visits from an existing QR code.
+- **Add recipient** sends a confirmation invitation to someone who asked to join. Invitations are valid for seven days. Seshet's Lists records the confirmation time and IP address. It sends announcements only to confirmed recipients. [DreamHost’s mailing-list policy](https://www.dreamhost.com/legal/anti-spam-policy/)
+- **Compose** supports headings, emphasis, lists, quotes, and links. The service generates both HTML and plain-text versions and sends a separate copy to each confirmed member. The visible **From** and **To** use the list mailbox, and replies use the configured **Reply-To** address. Keep the dashboard open while it sends.
+- Insert up to four images. Choose JPG or PNG as the output format for each image. Sharp accepts the formats its installed decoders can read, uses the first frame of animated images, and optimizes each output to 512 KiB or less. Review checks the whole message and reuses images prepared by **Save image**. Files become part of the mailing only when you send it. For a large source file, the browser tries to prepare it for the server’s per-request upload limit before sending it to Sharp.
+- Images start left-aligned with text wrapped, at their optimized size within the space available. Click an image to change alignment, unwrap text, set a width or height with the aspect ratio preserved, add alt text, or enter an optional link URL. A linked image fills its link wrapper, which carries the layout settings. The shared defaults and Tailwind utilities live in `public/image-defaults.js`.
+- In **Activity**, open a message subject to see the original content with inline images, download the optimized files, and check the per-recipient delivery report. Resume pending deliveries from that report or choose **Create new message from this** to start a fresh draft with the same text and image placement. If SMTP delivery is uncertain, check the report before sending another copy.
+- Each list holds up to 93 pending or confirmed addresses. Removing or unsubscribing an address frees a spot. The app also budgets up to 93 attempts per sending mailbox per rolling hour, including invitations. DreamHost allows 100 authenticated SMTP recipients per hour per mailbox, 100 recipients per message, and up to 40 MB per encoded message. Apps that authenticate through the same mailbox share its hourly budget. [DreamHost SMTP quotas](https://help.dreamhost.com/hc/en-us/articles/215730437-SMTP-quota-limits)
+- `/unsubscribe` contains the privacy notice. A personalized link in an invitation or announcement also shows **Unsubscribe from this list** and **Unsubscribe from all lists**. Each option takes effect directly on that page. The first removes one membership. The second deletes the address and every membership. Mailing totals survive either removal with anonymous delivery records. You can also use **Remove** in the dashboard to remove a single membership. Monitor the sending mailbox for bounce notifications and remove undeliverable addresses. [DreamHost’s mailing practices](https://www.dreamhost.com/legal/anti-spam-policy/#mailing-practices)
+- The administrator dashboard uses browser session storage for sign-in. Subscriber pages require no sign-in and the app sets no cookies.
