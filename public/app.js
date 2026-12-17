@@ -478,12 +478,7 @@ function ownerAdmins() {
         <li><button class="${secondary}" type="button" id="command-export-recovery-log">Download recovery log</button></li>
         <li><button class="${primary}" type="button" id="command-invite-admin">${plus} Invite admin</button></li>
       </menu></header>
-    ${admins.length ? scrollTable('Administrator accounts', ['Name', 'Email address', 'Status', 'Actions'], admins.map(account => `<tr>
-      <th scope="row" class="wrap-anywhere">${escape(account.name)}</th><td class="wrap-anywhere">${escape(account.email)}</td>
-      <td>${account.coowner ? 'Co-owner · ' : ''}${account.status === 'active' ? 'Active' : 'Invited'}</td>
-      <td>${account.status === 'invited' ? `<button class="${quiet}" id="command-resend-admin--${escape(account.id)}" type="button" aria-label="Resend invitation to ${escape(account.name)}">Resend invitation</button>` : ''}
-        ${!account.coowner || state.user.primary ? `<button class="${danger}" id="command-remove-admin--${escape(account.id)}" type="button" aria-label="Remove administrator ${escape(account.name)}">Remove</button>` : ''}</td></tr>`).join(''))
-      : `<p class="${emptyText}">Invited administrators will appear here.</p>`}
+    ${ownerAdminTable(admins)}
   </section>
   ${state.user.primary ? `<section class="${panel} mt-5 p-5 sm:p-6" aria-labelledby="coowner-title">
     <h2 id="coowner-title" class="${sectionTitle}">Co-owner</h2>
@@ -492,6 +487,15 @@ function ownerAdmins() {
       <label class="${field}">Co-owner<select name="admin_id" class="${input}">${adminOptions(admins, coowner?.id, 'No co-owner')}</select></label>
       ${alertLine}<button class="${secondary} justify-self-start" type="submit">Save co-owner</button>
     </form></section>` : ''}`;
+}
+
+function ownerAdminTable(admins) {
+  if (!admins.length) return `<p class="${emptyText}">Invited administrators will appear here.</p>`;
+  return scrollTable('Administrator accounts', ['Name', 'Email address', 'Status', 'Actions'], admins.map(account => `<tr>
+    <th scope="row" class="wrap-anywhere">${escape(account.name)}</th><td class="wrap-anywhere">${escape(account.email)}</td>
+    <td>${account.coowner ? 'Co-owner · ' : ''}${account.status === 'active' ? 'Active' : 'Invited'}</td>
+    <td>${account.status === 'invited' ? `<button class="${quiet}" id="command-resend-admin--${escape(account.id)}" type="button" aria-label="Resend invitation to ${escape(account.name)}">Resend invitation</button>` : ''}
+      ${!account.coowner || state.user.primary ? `<button class="${danger}" id="command-remove-admin--${escape(account.id)}" type="button" aria-label="Remove administrator ${escape(account.name)}">Remove</button>` : ''}</td></tr>`).join(''));
 }
 
 function ownerBackup() {
@@ -663,21 +667,33 @@ function rowPicker(scope, id, label) {
     name="${scope}-selection" value="${escape(id)}"${selection.has(id) ? ' checked' : ''}><span class="sr-only">Select ${escape(label)}</span></label>`;
 }
 
-function selectedMember(scope) {
+function selectedRecipient(scope) {
   const selection = scope === 'owner' ? ownerSelection : recipientSelection;
   if (selection.size !== 1) return null;
   const [id] = selection;
-  if (scope === 'owner') {
-    const member = state.ownerData.recipients?.find(recipient => recipient.id === id && recipient.recipient_id);
-    return member ? { id: member.recipient_id, email: member.email } : null;
-  }
-  if (!state.list?.can_manage) return null;
-  const member = state.list.recipients.find(recipient => recipient.id === id);
-  return member ? { id: member.id, email: member.email, listId: state.list.id, listName: state.list.name } : null;
+  if (scope === 'owner') return state.ownerData.recipients?.find(recipient => recipient.id === id && recipient.recipient_id);
+  return state.list?.can_manage ? state.list.recipients.find(recipient => recipient.id === id) : null;
+}
+
+function selectedMember(scope) {
+  const member = selectedRecipient(scope);
+  if (!member || member.has_admin_account) return null;
+  if (scope === 'owner') return { id: member.recipient_id, email: member.email };
+  return { id: member.id, email: member.email, listId: state.list.id, listName: state.list.name };
+}
+
+function selectedPendingRecipients() {
+  return state.list.recipients.filter(recipient => recipientSelection.has(recipient.id) && recipient.status === 'pending');
 }
 
 function selectionActionEnabled(action, scope, selection) {
-  return action === 'promote-member' ? Boolean(selectedMember(scope)) : selection.size > 0;
+  if (action === 'promote-member') return Boolean(selectedMember(scope));
+  if (action === 'bulk-invite') return selectedPendingRecipients().length > 0;
+  return selection.size > 0;
+}
+
+function promotionMessage(scope) {
+  return selectedRecipient(scope)?.has_admin_account ? 'This recipient already has administrator access or an invitation.' : '';
 }
 
 function selectionControls(scope, actions) {
@@ -688,6 +704,7 @@ function selectionControls(scope, actions) {
     <button class="${quiet}" type="button" id="command-clear-selection--${scope}">Clear selection</button>
     <output class="${help}">${selection.size} selected</output>
     ${actions.map(([action, label, classes = secondary]) => `<button class="${classes}" type="button" id="command-${action}" name="selection-action"${selectionActionEnabled(action, scope, selection) ? '' : ' disabled'}>${label}</button>`).join('')}
+    ${actions.some(([action]) => action === 'promote-member') ? `<p id="${scope}-promotion-status" class="${help} basis-full empty:sr-only" role="status">${promotionMessage(scope)}</p>` : ''}
   </fieldset>`;
 }
 
@@ -702,6 +719,8 @@ function syncSelection(scope) {
   for (const button of controls.querySelectorAll('button[name="selection-action"]')) {
     button.disabled = !selectionActionEnabled(button.id.slice('command-'.length), scope, selection);
   }
+  const status = document.getElementById(`${scope}-promotion-status`);
+  if (status) status.textContent = promotionMessage(scope);
 }
 
 function recipientsView(list, configured) {
@@ -947,6 +966,21 @@ const cancelButton = (autofocus = true) => `<button class="${secondary}" type="b
 const alertText = 'text-sm leading-relaxed text-oxblood empty:sr-only';
 const alertLine = `<p class="${alertText}" role="alert"></p>`;
 
+function guardInvitationAddress(messageFor) {
+  const email = dialog.querySelector('input[name="email"]');
+  const error = email.form.querySelector('[role="alert"]');
+  const submit = email.form.querySelector('button[type="submit"]');
+  error.id = `${email.form.id}-error`;
+  email.setAttribute('aria-describedby', [email.getAttribute('aria-describedby'), error.id].filter(Boolean).join(' '));
+  email.addEventListener('input', () => {
+    const message = messageFor(email.value.trim().toLowerCase());
+    email.setCustomValidity(message);
+    email.setAttribute('aria-invalid', String(Boolean(message)));
+    error.textContent = message;
+    submit.disabled = Boolean(message);
+  });
+}
+
 function listDialog(list) {
   function options(addresses, current, placeholder) {
     const selected = addresses.includes(current) ? current : !current && addresses.length === 1 ? addresses[0] : '';
@@ -1034,6 +1068,12 @@ function adminInviteDialog(member) {
     `<label class="${field}">Email address<input class="${input}" name="email" type="email" autocomplete="off" required></label>`}
     ${alertLine}<footer class="${actions}">${cancelButton(false)}<button class="${primary}" type="submit">Send invitation</button></footer>
   </form>`);
+  if (!member) guardInvitationAddress(email => {
+    if (state.user.primary && email === state.user.email) return 'This address already belongs to the app owner.';
+    const account = state.ownerData.admins?.find(admin => admin.email === email);
+    if (!account) return '';
+    return account.status === 'active' ? 'This administrator already has an active account.' : 'This address already has an invitation. Use Resend invitation in Administrators.';
+  });
 }
 
 async function ownerBulkListsDialog() {
@@ -1100,6 +1140,8 @@ function inviteDialog(recipient) {
     <p id="invite-help" class="${help}">Invite someone who has asked to join. They’ll receive a link to confirm their subscription.</p>
     ${alertLine}<footer class="${actions}">${cancelButton(Boolean(recipient))}<button class="${primary}" type="submit">Send invitation</button></footer>
   </form>`);
+  if (!recipient) guardInvitationAddress(email => state.list.recipients.some(member => member.status === 'confirmed' && member.email === email)
+    ? 'This recipient has already confirmed their subscription.' : '');
 }
 
 function removeDialog(recipient) {
@@ -1399,6 +1441,34 @@ async function refreshOwner(page = state.ownerPage, offset = state.ownerData.off
   if (page === 'recipients' && offset && !state.ownerData.recipients.length) await loadOwnerPage(page, offset - 100);
   focusHeading();
 }
+
+document.addEventListener('visibilitychange', async () => {
+  const section = body.querySelector('section[aria-labelledby="administrators-title"]');
+  if (!section || document.hidden || dialog.open || state.busy) return;
+  const previous = state.ownerData;
+  try {
+    const data = await api('admin-users');
+    if (!section.isConnected || document.hidden || dialog.open || state.busy || previous !== state.ownerData) return;
+    if (JSON.stringify(data.admins) === JSON.stringify(previous.admins)) return;
+    const results = section.querySelector(':scope > :is([role="region"], p)');
+    const focused = results.contains(document.activeElement) ? document.activeElement : null;
+    const scrollLeft = results.scrollLeft;
+    results.outerHTML = ownerAdminTable(data.admins);
+    const table = section.querySelector('[role="region"]');
+    if (table) table.scrollLeft = scrollLeft;
+    if (focused) (document.getElementById(focused.id) ?? table ?? document.getElementById('command-invite-admin')).focus({ preventScroll: true });
+    const picker = document.querySelector('#form-coowner select');
+    if (picker) {
+      const selected = picker.value;
+      const saved = previous.admins.find(account => account.coowner)?.id ?? 'owner';
+      picker.innerHTML = adminOptions(data.admins, data.admins.find(account => account.coowner)?.id, 'No co-owner');
+      if (selected !== saved && [...picker.options].some(option => option.value === selected)) picker.value = selected;
+    }
+    state.ownerData = data;
+  } catch (error) {
+    if (section.isConnected && !document.hidden) say(error.message);
+  }
+});
 
 async function processMailing(id) {
   state.view = 'activity';
@@ -1811,7 +1881,7 @@ body.addEventListener('click', event => {
     if (action === 'bulk-remove') confirmChange('Remove selected recipients?',
       `Remove ${recipientSelection.size} recipients from ${state.list.name}? Their other memberships stay in place.`, 'bulk-remove', 'Remove selected recipients');
     if (action === 'bulk-invite') {
-      const pending = state.list.recipients.filter(item => recipientSelection.has(item.id) && item.status === 'pending');
+      const pending = selectedPendingRecipients();
       if (!pending.length) throw new Error('Select pending recipients to send invitations.');
       const failures = [];
       let accepted = 0;
@@ -1932,9 +2002,11 @@ body.addEventListener('submit', event => {
       say('Administrator invitation sent.');
     }
     if (action === 'promote-member') {
-      await api('promote-member', { data });
-      dialog.close();
       const scope = data.list_id ? 'recipients' : 'owner';
+      const member = selectedRecipient(scope);
+      await api('promote-member', { data });
+      if (member) member.has_admin_account = true;
+      dialog.close();
       const selection = scope === 'owner' ? ownerSelection : recipientSelection;
       selection.clear();
       syncSelection(scope);
