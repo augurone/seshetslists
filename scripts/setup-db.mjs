@@ -8,6 +8,13 @@ import { pauseOverflowRecipients } from '../lib/recipient-limits.js';
 const schemaObjects = `SELECT name, type, sql FROM sqlite_schema
   WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY rowid`;
 
+export function requirePersistentDeploymentDatabase(hostname, deploymentId) {
+  const branchId = /^dpl-([a-z0-9]+)-vercel-icfg-[^.]+\..+\.turso\.io$/.exec(hostname)?.[1];
+  if (branchId && deploymentId?.toLowerCase().startsWith(`dpl_${branchId}`)) {
+    throw new Error('Turso supplied a database created for this deployment. Disable automatic database branching and configure TURSO_DATABASE_URL and TURSO_AUTH_TOKEN for a persistent database.');
+  }
+}
+
 export async function applyMissingSchema(client, schema) {
   const template = createClient({ url: 'file::memory:' });
   try {
@@ -38,7 +45,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const env = loadEnvironment('production');
   const client = openTursoClient(env);
   try {
-    console.log(`Checking Turso schema on ${new URL(env.TURSO_DATABASE_URL).hostname}.`);
+    const hostname = new URL(env.TURSO_DATABASE_URL).hostname;
+    console.log(`Checking Turso schema on ${hostname}.`);
+    requirePersistentDeploymentDatabase(hostname, env.VERCEL_DEPLOYMENT_ID);
     const created = await applyMissingSchema(client, schema);
     console.log(created.length ? `Created Turso schema objects: ${created.join(', ')}.` : 'Turso schema is up to date.');
   } finally {

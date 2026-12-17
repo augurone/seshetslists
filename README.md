@@ -150,6 +150,8 @@ Open the production domain Vercel assigns or the public URL you set in `APP_ORIG
 
 Keep the existing Turso database in the environment whose data you want to keep. If it contains test data, keep it in **Preview** and give **Production** a fresh database before launch. Create the second database with a token that permits schema changes. Set a distinct `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` for each environment in the same Vercel project, then deploy so the build can create any missing tables. You can start empty or restore a JSON backup from **Owner → Backup**. A purge clears the database configured for the deployment you open. [Turso database creation](https://docs.turso.tech/cli/db/create) · [Vercel environment scopes](https://vercel.com/docs/environment-variables#environments)
 
+Use one persistent database for Preview and turn off any deployment action that creates a Turso branch for each deploy. The build logs the database hostname and rejects a Turso branch named for the current Vercel deployment. If earlier Preview data is in a deployment-specific database, open that deployment and download a JSON backup before changing the integration settings. Restore it into the persistent Preview database. [Vercel deployment integration actions](https://vercel.com/docs/integrations/install-an-integration/product-integration#enable-deployment-integration-actions)
+
 Use `MAIL_TRANSPORT=preview` in Preview for tests that only need the mail log. For a live SMTP test, use an inbox you control and consider a dedicated sending mailbox so both deployments have separate DreamHost sending budgets.
 
 ### Optional GitHub deployment button
