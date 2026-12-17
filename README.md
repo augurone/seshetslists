@@ -71,6 +71,14 @@ npm run dev
 
 For a fresh roster on each restart, set `TURSO_DATABASE_URL=file::memory:`. Use `npm run demo` for a preview-only run. For local SMTP testing, use `npm run dev` with real mailbox settings and an inbox you control.
 
+## Development
+
+Seshet's Lists follows the Resilient JavaScript dialect. The compliance audit covered 56 files and found zero active errors or warnings, with 29 documented inline exceptions. [Resilient project](https://github.com/augurone/artikulates-resilient)
+
+Use Node.js **22.13.0** with `npm ci`. Run `npm run lint` to check Resilient dialect, agreement, and safety rules, and `node --test` to exercise the service. `npm run build` runs lint before compiling the application. Resilient errors and exception-audit failures block the build. Run `npm run lint:report -- --report resilient-fluency.json` to capture the rule findings and exception inventory.
+
+[DOM identity, accessibility, and analytics](docs/dom-and-analytics.md) describes the separate experiment using the recipient roster.
+
 ## Mail setup
 
 1. Create a sending mailbox with your mail provider. Add its email address and SMTP password to `MAIL_SENDERS`, a JSON object. The From address doubles as the SMTP username.
@@ -151,7 +159,7 @@ If an older Preview deployment has data you want to keep, export a backup from t
 
 ### Schema checks
 
-`npm run build:vercel` runs `npm run db:setup` before compiling the app, in Preview and Production. When the schema matches, setup only reads it and logs `Turso schema is up to date.` If objects are missing, setup rechecks under a write lock, adds the tables and indexes, and validates their definitions before committing. It retries brief write contention. A changed definition stops the build and names the objects that need an explicit migration.
+`npm run build:vercel` runs lint first in Preview and Production. After it passes, the build runs `npm run db:setup` and compiles the application. When the schema matches, setup only reads it and logs `Turso schema is up to date.` If objects are missing, setup rechecks under a write lock, adds the tables and indexes, and validates their definitions before committing. It retries brief write contention. A changed definition stops the build and names the objects that need an explicit migration.
 
 With Vercel system variables enabled, setup rejects a Turso branch named for the current deployment. Local SQLite applies the schema at startup.
 

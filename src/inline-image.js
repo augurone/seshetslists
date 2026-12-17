@@ -1,171 +1,307 @@
 import { Node } from '@tiptap/core';
 import { Plugin } from '@tiptap/pm/state';
+
+import { createElement } from '../public/dom.js';
 import { imageContentClasses, imageDefaults, imageDisplayWidth, imageSettings } from '../public/image-defaults.js';
 
-export const InlineImage = Node.create({
-  name: 'inlineImage',
-  group: 'inline',
-  inline: true,
-  atom: true,
-  draggable: true,
+const imageNodeName = 'inlineImage';
+const { alignment: defaultSide, wrap: defaultWrap, dimension: defaultDimension, size: defaultSize } = imageDefaults;
 
-  addAttributes() {
-    return {
-      key: { default: null, parseHTML: element => element.dataset.image },
-      alt: { default: '', parseHTML: element => element.getAttribute('alt') ?? '' },
-      href: { default: '', parseHTML: element => element.dataset.href ?? '' },
-      revision: { default: null, rendered: false },
-      alignment: { default: imageDefaults.alignment, parseHTML: element => element.dataset.align },
-      wrap: { default: imageDefaults.wrap, parseHTML: element => element.dataset.wrap === undefined ? undefined : element.dataset.wrap === 'true' },
-      dimension: { default: imageDefaults.dimension, parseHTML: element => element.dataset.dimension },
-      size: { default: imageDefaults.size, parseHTML: element => element.dataset.size }
+const imageKey = element => element.getAttribute('data-image');
+const imageAlt = element => element.getAttribute('alt') ?? '';
+const imageHref = element => element.getAttribute('data-href') ?? '';
+
+const imageWrap = (element) => {
+    const wrap = element.getAttribute('data-wrap');
+
+    return wrap === null ? defaultWrap : wrap === 'true';
+};
+
+const selectedImage = ({ selection = {} } = {}, type) => {
+    const { node = false } = selection;
+    const { type: selectedType = false } = node;
+
+    return selectedType === type ? node : false;
+};
+
+const removeImage = ({ state = {}, commands = {} } = {}, type, backward) => {
+    if (selectedImage(state, type)) return commands.deleteSelection();
+
+    const { selection: { empty = false, $from = {} } = {} } = state;
+
+    if (!empty) return false;
+
+    const { nodeBefore = false, nodeAfter = false, pos = 0 } = $from;
+    const next = (backward ? nodeBefore : nodeAfter) ?? false;
+
+    if (!next) return false;
+
+    const { type: nextType = false, nodeSize = 0 } = next;
+
+    if (nextType !== type) return false;
+
+    const from = backward ? pos - nodeSize : pos;
+
+    return commands.deleteRange({ from, to: from + nodeSize });
+};
+
+const openSelectedImage = ({ state = {}, view = false } = {}, type, openSettings) => {
+    const node = selectedImage(state, type);
+
+    if (!node || !view || typeof openSettings !== 'function') return false;
+
+    const { selection: { from = 0 } = {} } = state;
+    const anchor = view.nodeDOM(from);
+
+    if (!(anchor instanceof HTMLElement)) return false;
+
+    const { attrs: { key = '' } = {} } = node;
+
+    openSettings(key, anchor, null, true);
+
+    return true;
+};
+
+const removeLinkMarks = ({ state = {}, type = false } = {}) => {
+    const { tr = false, schema: { marks: { link = false } = {} } = {}, doc = false } = state;
+
+    if (!link || !tr || !doc) return tr;
+
+    doc.descendants(({ type: nodeType = false, marks = [], nodeSize = 0 } = {}, position) => {
+        if (nodeType !== type || !link.isInSet(marks)) return;
+
+        tr.removeMark(position, position + nodeSize, link);
+    });
+
+    return tr;
+};
+
+const imageLabel = (alt, name) => `Image settings for ${alt || name || 'image'}`;
+
+const imageView = ({ node = {}, editor = false, getPos = false, findImage = false, loadImage = false, openSettings = false } = {}) => {
+    const { attrs = {}, type = false } = node;
+    const { key = '', alt = '' } = attrs;
+    const file = typeof findImage === 'function' ? findImage(key) : false;
+    const { format = '', prepared = false, name = '' } = file ? file : {};
+    const fallback = createElement('span', { class: 'rounded-md bg-parchment px-2 py-1 text-sm wrap-anywhere text-slate' }, [name || 'Image']);
+    const preview = createElement('img', { class: `${imageContentClasses} rounded-md`, hidden: '' });
+    const dom = createElement('button', {
+        type: 'button',
+        id: `inline-image-${key}`,
+        'aria-haspopup': 'dialog',
+        'aria-controls': 'message-image-menu',
+        contenteditable: 'false'
+    }, [fallback, preview]);
+    let settings = imageSettings(attrs);
+    let url = '';
+    let removed = false;
+
+    const updateAppearance = ({ classes = '' } = {}, alternativeText = '') => {
+        dom.setAttribute('class', `${classes} cursor-pointer`);
+        dom.setAttribute('aria-label', imageLabel(alternativeText, name));
+        preview.setAttribute('alt', alternativeText);
     };
-  },
 
-  parseHTML() {
-    return [{ tag: 'img[data-image]', getAttrs: element => this.options.findImage(element.dataset.image) ? null : false }];
-  },
+    const updateWidth = () => {
+        const { naturalWidth: width = 0, naturalHeight: height = 0 } = preview;
 
-  renderHTML({ node }) {
-    const { alignment, wrap, dimension, size } = imageSettings(node.attrs);
-    return ['img', { 'data-image': node.attrs.key, 'data-align': alignment, 'data-wrap': String(wrap),
-      'data-dimension': dimension, 'data-size': size ?? '', 'data-href': node.attrs.href, alt: node.attrs.alt }];
-  },
+        if (!width) return;
 
-  addKeyboardShortcuts() {
-    const remove = backward => {
-      const { selection } = this.editor.state;
-      if (selection.node?.type === this.type) return this.editor.commands.deleteSelection();
-      if (!selection.empty) return false;
-      const { $from } = selection;
-      const next = backward ? $from.nodeBefore : $from.nodeAfter;
-      if (next?.type !== this.type) return false;
-      const from = backward ? $from.pos - next.nodeSize : $from.pos;
-      return this.editor.commands.deleteRange({ from, to: from + next.nodeSize });
+        const { style = false } = dom;
+
+        if (!style) return;
+
+        const displayWidth = imageDisplayWidth(settings, { width, height });
+
+        style.setProperty('--inline-image-width', `${displayWidth}px`);
     };
-    return {
-      Delete: () => remove(false),
-      Backspace: () => remove(true),
-      Enter: () => {
-        const { selection } = this.editor.state;
-        if (selection.node?.type !== this.type) return false;
-        const anchor = this.editor.view.nodeDOM(selection.from);
-        if (!(anchor instanceof HTMLElement)) return false;
-        this.options.openSettings(selection.node.attrs.key, anchor, undefined, true);
-        return true;
-      }
+
+    const loadPreview = async () => {
+        if (!file || typeof loadImage !== 'function') return;
+
+        const blob = await loadImage(file);
+
+        if (removed) return;
+
+        url = URL.createObjectURL(blob);
+        preview.setAttribute('src', url);
     };
-  },
 
-  addProseMirrorPlugins() {
-    const type = this.type;
-    return [new Plugin({ appendTransaction(transactions, _previous, state) {
-      if (!transactions.some(transaction => transaction.docChanged)) return null;
-      const transaction = state.tr;
-      const link = state.schema.marks.link;
-      state.doc.descendants((node, position) => {
-        if (node.type === type && link?.isInSet(node.marks)) transaction.removeMark(position, position + node.nodeSize, link);
-      });
-      return transaction.docChanged ? transaction : null;
-    } })];
-  },
+    updateAppearance(settings, alt);
+    preview.addEventListener('load', () => {
+        fallback.setAttribute('hidden', '');
+        preview.removeAttribute('hidden');
+        updateWidth();
+    });
 
-  addNodeView() {
-    return ({ node, getPos, editor }) => {
-      const file = this.options.findImage(node.attrs.key);
-      const format = file?.format;
-      const reviewed = file?.prepared;
-      const dom = document.createElement('button');
-      dom.type = 'button';
-      dom.id = `inline-image-${node.attrs.key}`;
-      dom.setAttribute('aria-label', `Image settings for ${node.attrs.alt || file?.name || 'image'}`);
-      dom.setAttribute('aria-haspopup', 'dialog');
-      dom.setAttribute('aria-controls', 'message-image-menu');
-      dom.className = `${imageSettings(node.attrs).classes} cursor-pointer`;
-      dom.contentEditable = 'false';
-      dom.addEventListener('click', event => {
+    dom.addEventListener('click', (event) => {
         event.preventDefault();
+
+        if (!editor || typeof getPos !== 'function' || typeof openSettings !== 'function') return;
+
         const position = getPos();
+
         if (typeof position !== 'number') return;
+
         editor.commands.setNodeSelection(position);
         editor.view.focus();
-        const keyboard = event.detail === 0;
-        this.options.openSettings(node.attrs.key, dom, keyboard ? undefined : event.clientY, keyboard);
-      });
-      const fallback = document.createElement('span');
-      fallback.className = 'rounded-md bg-parchment px-2 py-1 text-sm wrap-anywhere text-slate';
-      fallback.textContent = file?.name ?? 'Image';
-      const preview = document.createElement('img');
-      preview.className = `${imageContentClasses} rounded-md`;
-      preview.alt = node.attrs.alt;
-      preview.hidden = true;
-      let settings = imageSettings(node.attrs);
-      function updateWidth() {
-        if (!preview.naturalWidth) return;
-        const width = imageDisplayWidth(settings, { width: preview.naturalWidth, height: preview.naturalHeight });
-        dom.style.setProperty('--inline-image-width', `${width}px`);
-      }
-      preview.addEventListener('load', () => {
-        fallback.hidden = true;
-        preview.hidden = false;
-        updateWidth();
-      });
-      dom.append(fallback, preview);
 
-      let url;
-      let removed = false;
-      if (file) Promise.resolve(this.options.loadImage(file)).then(blob => {
-        if (removed) return;
-        url = URL.createObjectURL(blob);
-        preview.src = url;
-      }).catch(() => { /* The filename stays visible if a preview is unavailable. */ });
+        const { detail = 0, clientY = 0 } = event;
 
-      return {
+        openSettings(key, dom, detail === 0 ? null : clientY, detail === 0);
+    });
+
+    // The filename stays visible when IndexedDB cannot supply a preview.
+    void loadPreview().catch(() => false);
+
+    return {
         dom,
-        update(next) {
-          if (next.type !== node.type || next.attrs.key !== node.attrs.key || file?.format !== format || file?.prepared !== reviewed) return false;
-          preview.alt = next.attrs.alt;
-          dom.setAttribute('aria-label', `Image settings for ${next.attrs.alt || file?.name || 'image'}`);
-          settings = imageSettings(next.attrs);
-          dom.className = `${settings.classes} cursor-pointer`;
-          updateWidth();
-          return true;
+        update({ type: nextType = false, attrs: nextAttrs = {} } = {}) {
+            const { key: nextKey = '', alt: nextAlt = '' } = nextAttrs;
+            const { format: nextFormat = '', prepared: nextPrepared = false } = file ? file : {};
+
+            if (nextType !== type || nextKey !== key || nextFormat !== format || nextPrepared !== prepared) return false;
+
+            settings = imageSettings(nextAttrs);
+            updateAppearance(settings, nextAlt);
+            updateWidth();
+
+            return true;
         },
-        ignoreMutation: mutation => mutation.type !== 'selection',
+        ignoreMutation: ({ type: mutationType = '' } = {}) => mutationType !== 'selection',
         destroy() {
-          removed = true;
-          if (url) URL.revokeObjectURL(url);
+            removed = true;
+
+            if (url) URL.revokeObjectURL(url);
         }
-      };
     };
-  }
+};
+
+export const InlineImage = Node.create({
+    name: imageNodeName,
+    group: 'inline',
+    inline: true,
+    atom: true,
+    draggable: true,
+
+    addAttributes() {
+        return {
+            key: { default: '', parseHTML: imageKey },
+            alt: { default: '', parseHTML: imageAlt },
+            href: { default: '', parseHTML: imageHref },
+            revision: { default: '', rendered: false },
+            alignment: { default: defaultSide, parseHTML: element => element.getAttribute('data-align') },
+            wrap: { default: defaultWrap, parseHTML: imageWrap },
+            dimension: { default: defaultDimension, parseHTML: element => element.getAttribute('data-dimension') },
+            size: { default: defaultSize, parseHTML: element => element.getAttribute('data-size') }
+        };
+    },
+
+    parseHTML() {
+        const { options: { findImage = false } = {} } = this;
+
+        return [{ tag: 'img[data-image]', getAttrs: (element) => {
+            // eslint-disable-next-line resilient/signature-contract-return-consistency -- The native parse rule uses false to reject an image.
+            if (typeof findImage !== 'function' || !findImage(imageKey(element))) return false;
+
+            // eslint-disable-next-line resilient/prefer-falsey-returns, resilient/signature-contract-return-consistency -- ProseMirror uses null to accept the image with attributes handled by addAttributes.
+            return null;
+        } }];
+    },
+
+    renderHTML({ node: { attrs = {} } = {} } = {}) {
+        const { key = '', href = '', alt = '' } = attrs;
+        const { alignment = defaultSide, wrap = defaultWrap, dimension = defaultDimension, size = defaultSize } = imageSettings(attrs);
+
+        return ['img', { 'data-image': key, 'data-align': alignment, 'data-wrap': String(wrap),
+            'data-dimension': dimension, 'data-size': size || '', 'data-href': href, alt }];
+    },
+
+    addKeyboardShortcuts() {
+        const { editor = {}, type = false, options: { openSettings = false } = {} } = this;
+
+        return {
+            Delete: () => removeImage(editor, type, false),
+            Backspace: () => removeImage(editor, type, true),
+            Enter: () => openSelectedImage(editor, type, openSettings)
+        };
+    },
+
+    addProseMirrorPlugins() {
+        const { type = false } = this;
+
+        return [new Plugin({ appendTransaction(transactions, _previous, state) {
+            // eslint-disable-next-line resilient/prefer-falsey-returns -- ProseMirror uses null to mean no appended transaction.
+            if (!transactions.some(({ docChanged = false } = {}) => docChanged)) return null;
+
+            const transaction = removeLinkMarks({ state, type });
+            const { docChanged = false } = transaction ? transaction : {};
+
+            // eslint-disable-next-line resilient/prefer-falsey-returns -- ProseMirror uses null to mean no appended transaction.
+            return docChanged ? transaction : null;
+        } })];
+    },
+
+    addNodeView() {
+        const { options: { findImage = false, loadImage = false, openSettings = false } = {} } = this;
+
+        return ({ node = {}, getPos = false, editor = false } = {}) => imageView({ node, getPos, editor, findImage, loadImage, openSettings });
+    }
 });
 
-export function editorImages(editor) {
-  const images = new Map();
-  editor.state.doc.descendants(node => {
-    if (node.type.name === InlineImage.name) {
-      images.set(node.attrs.key, { alt: node.attrs.alt, href: node.attrs.href, ...imageSettings(node.attrs) });
-    }
-  });
-  return images;
-}
+const imageEntries = (node) => {
+    const { type: { name = '' } = {}, attrs = {}, childCount = 0 } = node;
 
-export function insertImages(editor, keys, position = editor.state.selection.to) {
-  return editor.commands.insertContentAt(position, keys.map(key => ({ type: InlineImage.name, attrs: { key } })));
-}
+    if (name === imageNodeName) {
+        const { key = '', alt = '', href = '' } = attrs;
 
-export function changeImage(editor, key, changes) {
-  const { state, view } = editor;
-  const update = state.tr;
-  state.doc.descendants((node, position) => {
-    if (node.type.name !== InlineImage.name || node.attrs.key !== key) return;
-    if (changes === undefined) update.delete(update.mapping.map(position), update.mapping.map(position + node.nodeSize));
-    else {
-      const attrs = { ...node.attrs, ...changes };
-      const { alignment, wrap, dimension, size } = imageSettings(attrs);
-      update.setNodeMarkup(position, undefined, { ...attrs, alignment, wrap, dimension, size });
+        return [[key, { alt, href, ...imageSettings(attrs) }]];
     }
-  });
-  if (update.docChanged) view.dispatch(update);
-}
+
+    if (!childCount) return [];
+
+    const children = Array.from({ length: childCount }, (_, index) => node.child(index));
+
+    return children.flatMap(imageEntries);
+};
+
+export const editorImages = ({ state: { doc = false } = {} } = {}) => new Map(doc ? imageEntries(doc) : []);
+
+export const insertImages = ({ state: { selection: { to = 0 } = {} } = {}, commands = false } = {}, keys = [], position = to) => {
+    const nodes = keys.map(key => ({ type: imageNodeName, attrs: { key } }));
+
+    return commands ? commands.insertContentAt(position, nodes) : false;
+};
+
+const editImage = (update, attrs, position, nodeSize, changes) => {
+    if (!changes) {
+        const { mapping = {} } = update;
+        const from = mapping.map(position);
+        const to = mapping.map(position + nodeSize);
+
+        // eslint-disable-next-line resilient/prefer-safe-transformations -- ProseMirror records the deletion on its transaction.
+        update.delete(from, to);
+
+        return;
+    }
+
+    const changed = { ...attrs, ...changes };
+    const { alignment = defaultSide, wrap = defaultWrap, dimension = defaultDimension, size = defaultSize } = imageSettings(changed);
+
+    // ProseMirror retains the node type when the optional replacement type is null.
+    update.setNodeMarkup(position, null, { ...changed, alignment, wrap, dimension, size });
+};
+
+export const changeImage = ({ state: { doc = false, tr: update = false } = {}, view = false } = {}, key, changes = false) => {
+    if (!doc || !update || !view) return;
+
+    doc.descendants(({ type: { name = '' } = {}, attrs = {}, nodeSize = 0 } = {}, position) => {
+        const { key: image = '' } = attrs;
+
+        if (name === imageNodeName && image === key) editImage(update, attrs, position, nodeSize, changes);
+    });
+
+    const { docChanged = false } = update;
+
+    if (docChanged) view.dispatch(update);
+};

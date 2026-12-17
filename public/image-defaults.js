@@ -1,35 +1,51 @@
-export const imageDefaults = { alignment: 'left', wrap: true, dimension: 'auto', size: null };
+export const imageDefaults = { alignment: 'left', wrap: true, dimension: 'auto', size: 0 };
 export const imageAlignments = ['left', 'center', 'right'];
 export const imageSizeLimit = 1600;
 export const imageContentClasses = 'block w-full h-auto';
 
 const wrapped = {
-  left: { classes: 'float-left clear-left mr-4 mb-3', style: 'float:left;clear:left;margin:0 16px 12px 0' },
-  right: { classes: 'float-right clear-right ml-4 mb-3', style: 'float:right;clear:right;margin:0 0 12px 16px' }
+    left: { classes: 'float-left clear-left mr-4 mb-3', style: 'float:left;clear:left;margin:0 16px 12px 0' },
+    right: { classes: 'float-right clear-right ml-4 mb-3', style: 'float:right;clear:right;margin:0 0 12px 16px' }
 };
 const onOwnLine = {
-  left: { classes: 'mr-auto', margin: '12px auto 12px 0' },
-  center: { classes: 'mx-auto', margin: '12px auto' },
-  right: { classes: 'ml-auto', margin: '12px 0 12px auto' }
+    left: { classes: 'mr-auto', margin: '12px auto 12px 0' },
+    center: { classes: 'mx-auto', margin: '12px auto' },
+    right: { classes: 'ml-auto', margin: '12px 0 12px auto' }
+};
+const commonClasses = 'block w-[var(--inline-image-width,fit-content)]';
+
+const imageLayout = ({ alignment = 'left', wrap = true } = {}) => {
+    if (wrap) {
+        const { [alignment]: { classes = '', style = '' } = {} } = wrapped;
+
+        return {
+            classes: `${commonClasses} max-w-[45%] ${classes}`,
+            emailStyle: `max-width:45%;${style}`
+        };
+    }
+
+    const { [alignment]: { classes = '', margin = '' } = {} } = onOwnLine;
+
+    return {
+        classes: `${commonClasses} max-w-full clear-both my-3 ${classes}`,
+        emailStyle: `max-width:100%;clear:both;margin:${margin}`
+    };
 };
 
-export function imageSettings({ alignment, wrap, dimension, size } = imageDefaults) {
-  if (!imageAlignments.includes(alignment)) alignment = imageDefaults.alignment;
-  wrap = alignment !== 'center' && (wrap ?? imageDefaults.wrap);
-  if (dimension !== 'width' && dimension !== 'height') dimension = 'auto';
-  const pixels = Number(size);
-  size = dimension !== 'auto' && Number.isInteger(pixels) && pixels > 0 ? Math.min(pixels, imageSizeLimit) : null;
+export const imageSettings = ({ alignment: side = 'left', wrap: wrapText = true, dimension: axis = 'auto', size: enteredPixels = 0 } = {}) => {
+    const alignment = imageAlignments.includes(side) ? side : 'left';
+    const wrap = alignment !== 'center' && (wrapText ?? true);
+    const dimension = axis === 'width' || axis === 'height' ? axis : 'auto';
+    const pixels = Number(enteredPixels);
+    const size = dimension !== 'auto' && Number.isInteger(pixels) && pixels > 0 ? Math.min(pixels, imageSizeLimit) : 0;
 
-  const common = 'block w-[var(--inline-image-width,fit-content)]';
-  const classes = wrap ? `${common} max-w-[45%] ${wrapped[alignment].classes}`
-    : `${common} max-w-full clear-both my-3 ${onOwnLine[alignment].classes}`;
-  const emailStyle = wrap ? `max-width:45%;${wrapped[alignment].style}`
-    : `max-width:100%;clear:both;margin:${onOwnLine[alignment].margin}`;
-  return { alignment, wrap, dimension, size, classes, emailStyle };
-}
+    return { alignment, wrap, dimension, size, ...imageLayout({ alignment, wrap }) };
+};
 
-export function imageDisplayWidth(settings, { width, height }) {
-  if (!settings.size) return width;
-  const requested = settings.dimension === 'height' ? Math.round(width * settings.size / height) : settings.size;
-  return Math.max(1, Math.min(imageSizeLimit, requested));
-}
+export const imageDisplayWidth = ({ size = 0, dimension = 'auto' } = {}, { width = 0, height = 0 } = {}) => {
+    if (!size) return width;
+
+    const requested = dimension === 'height' ? Math.round(width * size / height) : size;
+
+    return Math.max(1, Math.min(imageSizeLimit, requested));
+};

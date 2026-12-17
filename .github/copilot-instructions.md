@@ -1,0 +1,9 @@
+# Seshet’s Lists review guidance
+
+This branch brings Seshet’s Lists into the Resilient JavaScript dialect. The refactor splits browser and server workflows into ESM modules, gives state an explicit owner, and keeps necessary mutations at the smallest boundary. Preserve the existing behavior of the app and its saved data.
+
+- Use Node.js 22.13.0 and the repository’s Resilient profile. `npm run build` runs lint and compilation, `node --test` runs service tests, and `npm run lint:report -- --report resilient-fluency.json` inventories exact-rule exceptions. Evaluate an exception against the behavior the line must preserve, such as a native DOM setter, a shared draft record, or an IndexedDB or ProseMirror transaction.
+- Treat the DOM and analytics document as a separate experiment. Use stable, unique IDs for element identity, classes for style, and native HTML with ARIA for accessibility. Reserve `data-*` for component metadata. Judge analytics ideas on completed actions, with recipient addresses kept in the interface.
+- Prioritize concrete regressions along real user paths. Follow the full path through browser actions, API authorization, persistence, and mail delivery or recovery. Include the operation that triggers the problem and its visible effect in each finding.
+- Preserve owner-only manual approvals, the ability to retry a pending admin invitation for a managed list, per-list drafts, and the 93-active-recipient limit. A queued mailing continues after the browser closes, revalidates its initiator, and gets one automatic retry after 60 minutes for an eligible deferral. Unknown SMTP outcomes pause for review.
+- Preview and Production run the same deployment checks against their own databases. Review schema setup for preservation of existing rows. Verify changes using local or isolated data and preview delivery.
