@@ -7,7 +7,7 @@ import { createClient } from '@libsql/client';
 import { exportBackup, purgeDatabase, restoreBackup } from '../lib/backup.js';
 import { databaseQueries } from '../lib/db.js';
 import { createHandler } from '../lib/handler.js';
-import { deliverQueuedBatch, localMailingQueue, mailingDelayNotice, mailingRetryDelay, mailingTopic, nextBatchDelay } from '../lib/mailing-queue.js';
+import { deliverQueuedBatch, localMailingQueue, mailingDelayNotice, mailingRetryDelay, mailingTopic, nextBatchDelay, runMailingAttempt } from '../lib/mailing-queue.js';
 import { adminSessionToken, readConfig } from '../lib/security.js';
 import { createService } from '../lib/service.js';
 
@@ -29,7 +29,7 @@ async function fixture(t, count, { enqueueMailing, deliver = message => ({ accep
   const database = databaseQueries(client, { local: true });
   const transportFactory = () => ({ sendMail: deliver, close() {} });
   const service = createService(database, config, transportFactory);
-  const queue = localMailingQueue(service.sendBatch);
+  const queue = localMailingQueue(service.sendBatch, service.noteQueueFailure);
   t.after(() => {
     queue.close();
     client.close();
@@ -284,7 +284,101 @@ test('Activity reports a queue delay and shows when the automatic queue retry ha
   await service.noteQueueFailure(job, true);
   const { rows: [delayed] } = await database.query('SELECT notice FROM mailings WHERE id = ?1', [message.id]);
   assert.equal(delayed.notice, mailingDelayNotice);
+  await database.query("UPDATE mailings SET lease_id = 'other-worker', lease_until = unixepoch() + 120 WHERE id = ?1", [message.id]);
+  assert.equal(await service.noteQueueFailure(job, false), 'busy');
+  const { rows: [active] } = await database.query('SELECT lease_id, notice FROM mailings WHERE id = ?1', [message.id]);
+  assert.equal(active.lease_id, 'other-worker');
+  assert.equal(active.notice, mailingDelayNotice);
+  await database.query('UPDATE mailings SET lease_until = unixepoch() - 1 WHERE id = ?1', [message.id]);
   await service.noteQueueFailure(job, false);
   const { rows: [paused] } = await database.query('SELECT notice FROM mailings WHERE id = ?1', [message.id]);
   assert.match(paused.notice, /Background sending paused/);
+});
+
+test('A different manager starts a fresh retry window while the same manager keeps the existing cooldown', async t => {
+  const jobs = [];
+  let attempts = 0;
+  const { config, post, message, database, service } = await fixture(t, 1, {
+    enqueueMailing: job => jobs.push(job),
+    deliver() {
+      attempts++;
+      throw Object.assign(new Error('Temporarily deferred'), { responseCode: 451, command: 'RCPT TO' });
+    }
+  });
+  const account = { id: randomUUID(), session_version: randomUUID() };
+  await database.query(`INSERT INTO admin_accounts (id, email, name, password_hash, session_version)
+    VALUES (?1, 'new-manager@example.test', 'New manager', 'test', ?2)`, [account.id, account.session_version]);
+  assert.equal((await post('save-list-team', { id: message.list_id, coadmins: [account.id] })).status, 200);
+  assert.equal((await post('create-mailing', message)).status, 202);
+  assert.equal(nextBatchDelay(await service.sendBatch(jobs[0])), mailingRetryDelay);
+  const retryState = async () => (await database.query(
+    'SELECT retry_at, retried FROM mailing_job_initiators WHERE mailing_id = ?1', [message.id])).rows[0];
+  const previous = await retryState();
+  assert.equal((await post('resume-mailing', { id: message.id })).status, 202);
+  assert.deepEqual(jobs[1], jobs[0]);
+  assert.deepEqual(await retryState(), previous);
+  assert.ok(nextBatchDelay(await service.sendBatch(jobs[1])) > 0);
+  assert.equal(attempts, 1);
+
+  assert.equal((await post('resume-mailing', { id: message.id }, undefined, adminSessionToken(config, account))).status, 202);
+  assert.notEqual(jobs[2].jobId, jobs[0].jobId);
+  assert.deepEqual({ ...await retryState() }, { retry_at: null, retried: 0 });
+  assert.equal(nextBatchDelay(await service.sendBatch(jobs[0])), undefined);
+  assert.equal(nextBatchDelay(await service.sendBatch(jobs[2])), mailingRetryDelay);
+  assert.equal(attempts, 2);
+});
+
+test('A finalization rollback releases its lease and the queue waits for a persisted pause before stopping', async t => {
+  let job;
+  const received = [];
+  const { post, message, database, service } = await fixture(t, 32, {
+    enqueueMailing: value => { job = value; },
+    deliver(mail) {
+      received.push(mail.envelope.to[0]);
+      return { accepted: mail.envelope.to };
+    }
+  });
+  assert.equal((await post('create-mailing', message)).status, 202);
+  await database.query(`CREATE TRIGGER fail_finalization BEFORE UPDATE OF notice ON mailings
+    WHEN NEW.lease_id IS NULL AND NEW.notice IS NULL
+    BEGIN SELECT RAISE(ABORT, 'finalization failed'); END`);
+  const run = count => runMailingAttempt(job, count, () => service.sendBatch(job), service.noteQueueFailure);
+  await assert.rejects(run(1), /finalization failed/);
+  const { rows: [delayed] } = await database.query('SELECT notice, lease_id FROM mailings WHERE id = ?1', [message.id]);
+  assert.equal(delayed.lease_id, null);
+  assert.equal(delayed.notice, mailingDelayNotice);
+  assert.equal(received.length, 15);
+
+  await database.query(`CREATE TRIGGER fail_pause BEFORE UPDATE OF notice ON mailings
+    WHEN NEW.notice LIKE 'Background sending paused.%'
+    BEGIN SELECT RAISE(ABORT, 'pause write failed'); END`);
+  await assert.rejects(run(2), /pause write failed/);
+  await assert.rejects(run(3), /pause write failed/);
+  assert.equal(received.length, 30);
+  assert.equal(new Set(received).size, 30);
+  await database.query('DROP TRIGGER fail_pause');
+  assert.equal(await run(4), undefined);
+  assert.equal(received.length, 30);
+  const { rows: [paused] } = await database.query('SELECT notice, lease_id FROM mailings WHERE id = ?1', [message.id]);
+  assert.equal(paused.lease_id, null);
+  assert.match(paused.notice, /Background sending paused/);
+  assert.equal((await database.query('SELECT id FROM mailing_jobs WHERE mailing_id = ?1', [message.id])).rows.length, 0);
+  const { rows: [waiting] } = await database.query("SELECT count(*) AS total FROM deliveries WHERE mailing_id = ?1 AND status = 'pending'", [message.id]);
+  assert.equal(waiting.total, 2);
+});
+
+test('A finalization rollback with all deliveries accepted clears the job without a retry notice', async t => {
+  let job;
+  const { post, message, database, service } = await fixture(t, 1, { enqueueMailing: value => { job = value; } });
+  assert.equal((await post('create-mailing', message)).status, 202);
+  await database.query(`CREATE TRIGGER fail_finalization BEFORE UPDATE OF notice ON mailings
+    WHEN NEW.lease_id IS NULL AND NEW.notice IS NULL AND OLD.notice IS NULL
+    BEGIN SELECT RAISE(ABORT, 'finalization failed'); END`);
+  assert.equal(await runMailingAttempt(job, 1, () => service.sendBatch(job), service.noteQueueFailure), undefined);
+  const { rows: [mailing] } = await database.query('SELECT notice, lease_id FROM mailings WHERE id = ?1', [message.id]);
+  assert.equal(mailing.lease_id, null);
+  assert.equal(mailing.notice, null);
+  assert.equal((await database.query('SELECT id FROM mailing_jobs WHERE mailing_id = ?1', [message.id])).rows.length, 0);
+  const { rows: [delivery] } = await database.query('SELECT status FROM deliveries WHERE mailing_id = ?1', [message.id]);
+  assert.equal(delivery.status, 'accepted');
 });
