@@ -36,11 +36,23 @@ const brand = `<p class="flex items-center gap-3.5">
   <span class="font-display text-[1.375rem] leading-none tracking-tight text-ink sm:text-2xl">Seshet's Lists</span>
 </p>`;
 const plus = '<span class="text-lg leading-none" aria-hidden="true">+</span>';
-const control = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-md px-3.5 py-2 text-center text-sm leading-snug font-semibold transition-colors motion-reduce:transition-none disabled:cursor-not-allowed disabled:border-mist disabled:bg-mist disabled:text-slate aria-disabled:cursor-wait aria-disabled:opacity-75';
+const mailIcon = `<svg class="size-5 shrink-0" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+  <rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>
+</svg>`;
+const trashIcon = `<svg class="size-5 shrink-0" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M4 6h16M9 6V4h6v2M6 6v13a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6M10 10v6m4-6v6"/>
+</svg>`;
+const controlBase = 'inline-flex min-h-11 items-center justify-center rounded-md py-2 text-center text-sm leading-snug font-semibold transition-colors motion-reduce:transition-none disabled:cursor-not-allowed disabled:border-mist disabled:bg-mist disabled:text-slate aria-disabled:cursor-wait aria-disabled:opacity-75';
+const control = `${controlBase} gap-2 px-3.5`;
+const rowControl = `${controlBase} min-w-11 gap-1 px-2 whitespace-nowrap`;
 const primary = `${control} border border-transparent bg-ruby text-white hover:bg-oxblood`;
 const secondary = `${control} border border-control bg-paper text-ink hover:border-ink hover:bg-parchment`;
-const quiet = `${control} text-slate hover:bg-parchment hover:text-ink`;
-const danger = `${control} text-oxblood hover:bg-blush`;
+const quietTone = 'text-slate hover:bg-parchment hover:text-ink';
+const dangerTone = 'text-oxblood hover:bg-blush';
+const quiet = `${control} ${quietTone}`;
+const danger = `${control} ${dangerTone}`;
+const inviteAction = `${rowControl} ${quietTone}`;
+const removeAction = `${rowControl} ${dangerTone}`;
 const navItem = 'flex min-h-11 items-center gap-2 rounded-md px-3 py-2 text-sm font-semibold text-slate hover:bg-parchment hover:text-ink aria-[current=page]:bg-parchment aria-[current=page]:text-oxblood';
 const titleStyle = 'font-display text-4xl leading-[1.08] tracking-[-0.045em] text-pretty wrap-break-word sm:text-5xl lg:text-6xl';
 const sectionTitle = 'font-display text-2xl leading-tight tracking-tight sm:text-[1.75rem]';
@@ -503,8 +515,10 @@ function ownerAdminTable(admins) {
   return scrollTable('Administrator accounts', ['Name', 'Email address', 'Status', 'Actions'], admins.map(account => `<tr>
     <th scope="row" class="wrap-anywhere">${escape(account.name)}</th><td class="wrap-anywhere">${escape(account.email)}</td>
     <td>${account.coowner ? 'Co-owner · ' : ''}${account.status === 'active' ? 'Active' : 'Invited'}</td>
-    <td>${account.status === 'invited' ? `<button class="${quiet}" id="command-resend-admin--${escape(account.id)}" type="button" aria-label="Resend invitation to ${escape(account.name)}">Resend invitation</button>` : ''}
-      ${!account.coowner || state.user.primary ? `<button class="${danger}" id="command-remove-admin--${escape(account.id)}" type="button" aria-label="Remove administrator ${escape(account.name)}">Remove</button>` : ''}</td></tr>`).join(''));
+    <td><div class="flex items-center gap-1">
+      ${account.status === 'invited' ? `<button class="${inviteAction}" id="command-resend-admin--${escape(account.id)}" type="button" title="Resend admin invitation" aria-label="Resend admin invitation to ${escape(account.name)}">${mailIcon} Admin</button>` : ''}
+      ${!account.coowner || state.user.primary ? `<button class="${removeAction}" id="command-remove-admin--${escape(account.id)}" type="button" title="Remove administrator" aria-label="Remove administrator ${escape(account.name)}">${trashIcon}</button>` : ''}
+    </div></td></tr>`).join(''));
 }
 
 function ownerBackup() {
@@ -746,10 +760,11 @@ function recipientsView(list, configured) {
     const pending = recipient.status === 'pending';
     const inviteLabel = recipient.invite_sent_at ? 'Resend invite' : 'Send invite';
     const invite = pending ? `<small class="mt-1 block text-xs font-normal text-slate">${recipient.invite_sent_at ? `Invited ${date(recipient.invite_sent_at)}` : 'Invitation not sent'}</small>` : '';
-    const controls = `
-      ${recipient.status === 'confirmed' ? '' : `<button class="${quiet}" type="button" id="command-reinvite--${id}" aria-label="${inviteLabel} to ${email}"${configured ? '' : ' disabled'}>${inviteLabel}</button>`}
-      ${recipient.can_resend_admin_invite ? `<button class="${quiet}" type="button" id="command-resend-promotion--${id}" aria-label="Resend admin invitation to ${email}">Resend admin invitation</button>` : ''}
-      <button class="${danger}" type="button" id="command-remove--${id}" aria-label="Remove ${email}">Remove</button>`;
+    const controls = `<div class="flex items-center gap-1">
+      ${pending ? `<button class="${inviteAction}" type="button" id="command-reinvite--${id}" title="${inviteLabel}" aria-label="${inviteLabel} to ${email}"${configured ? '' : ' disabled'}>${mailIcon}</button>` : ''}
+      ${recipient.can_resend_admin_invite ? `<button class="${inviteAction}" type="button" id="command-resend-promotion--${id}" title="Resend admin invitation" aria-label="Resend admin invitation to ${email}">${mailIcon} Admin</button>` : ''}
+      <button class="${removeAction}" type="button" id="command-remove--${id}" title="Remove recipient" aria-label="Remove ${email}">${trashIcon}</button>
+    </div>`;
     const activeControl = `<label class="inline-flex min-h-11 cursor-pointer items-center gap-2 whitespace-nowrap">
       <input class="size-4 accent-ruby" type="checkbox" name="recipient-active" value="${id}"${recipient.active ? ' checked' : ''}>
       <span aria-hidden="true">${recipient.active ? 'Active' : 'Off'}</span>
@@ -1082,7 +1097,7 @@ function adminInviteDialog(member) {
     if (state.user.primary && email === state.user.email) return 'This address already belongs to the app owner.';
     const account = state.ownerData.admins?.find(admin => admin.email === email);
     if (!account) return '';
-    return account.status === 'active' ? 'This administrator already has an active account.' : 'This address already has an invitation. Use Resend invitation in Administrators.';
+    return account.status === 'active' ? 'This administrator already has an active account.' : 'This address already has an invitation. Use the Admin mail button in Administrators.';
   });
 }
 
