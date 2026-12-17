@@ -215,7 +215,7 @@ function dashboard() {
       <nav class="min-w-0 max-w-full" aria-label="Administration">
         <ul class="flex flex-wrap items-center gap-1 sm:gap-3">
           ${user?.role === 'owner' ? `<li><a class="${navItem}" href="/#owner/lists"${showingOwner ? ' aria-current="page"' : ''}>Owner</a></li>` : ''}
-          ${user?.role === 'owner' ? `<li><a class="${navItem}" href="/#addresses"${showingAddresses ? ' aria-current="page"' : ''}>Email addresses</a></li>` : ''}
+          ${user?.role === 'owner' ? `<li><a class="${navItem}" href="/#addresses"${showingAddresses ? ' aria-current="page"' : ''}>System Settings</a></li>` : ''}
           <li class="flex min-w-0 max-w-full items-center gap-1 sm:gap-3">
             ${user ? `<p class="min-w-0 max-w-56 text-sm leading-snug font-semibold wrap-anywhere text-ink sm:text-right">
               <span class="sr-only">Signed in as </span>${escape(user.name || user.email)}
