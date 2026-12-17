@@ -1,4 +1,4 @@
-import { maxMessageHtmlBytes, maxMessageImages, messageLink } from '/message-limits.js';
+import { maxMessageHtmlBytes, maxMessageImages, messageLink, recipientOverageMessage } from '/message-limits.js';
 import { imageAlignments, imageContentClasses, imageDisplayWidth, imageSettings, imageSizeLimit } from '/image-defaults.js';
 import { clearDraftEdit, clearDraftEdits, clearStoredDrafts, deleteStoredDraft,
   readDraftEdit, readStoredDraft, writeDraftEdit, writeStoredDraft } from '/draft-storage.js';
@@ -227,7 +227,7 @@ function dashboard() {
       <ul id="list-navigation" role="list" class="${menuStrip} mt-2 lg:grid lg:h-auto lg:gap-1 lg:overflow-visible lg:whitespace-normal lg:[&>li]:min-w-0">${state.overview.lists.map(item => `<li class="max-w-full">
           <a class="${navItem} justify-between" href="/#${escape(item.id)}"${state.section === 'list' && list?.id === item.id ? ' aria-current="page"' : ''}>
             <span class="min-w-0 truncate lg:overflow-visible lg:whitespace-normal lg:wrap-break-word">${escape(item.name)}</span>
-            <span class="shrink-0 text-xs tabular-nums" aria-hidden="true">${escape(item.confirmed)}</span>
+            <span class="shrink-0 text-xs tabular-nums" aria-hidden="true">${activeCountLabel(item.active_confirmed, state.overview.active_recipient_limit)}</span>
           </a></li>`).join('')}</ul>
       ${state.overview.preview_mail ? '<p class="px-2 text-xs font-medium text-slate lg:mt-3">Mail preview is on</p>' : ''}
     </nav>
@@ -434,9 +434,9 @@ function ownerLists() {
     <header class="${panelHeader}"><h2 id="owner-lists-title" class="${sectionTitle}">All lists</h2>
       <button class="${primary}" type="button" id="command-new-list--owner">${plus} New list</button></header>
     ${lists.length ? selectionControls('owner', [['owner-edit-lists', 'Edit selected'], ['owner-delete-lists', 'Delete selected', danger]]) +
-      scrollTable('All mailing lists', ['<span class="sr-only">Select</span>', 'List', 'Primary admin', 'Public signups', 'Confirmed'], lists.map(list => `<tr>
+      scrollTable('All mailing lists', ['<span class="sr-only">Select</span>', 'List', 'Primary admin', 'Public signups', 'Active confirmed'], lists.map(list => `<tr>
         <td>${rowPicker('owner', list.id, list.name)}</td><th scope="row" class="wrap-anywhere"><a class="${textLink} inline-flex min-h-6 items-center" href="/#${escape(list.id)}">${escape(list.name)}</a></th>
-        <td class="wrap-anywhere">${escape(list.admin_name)}</td><td>${list.public_signup ? 'Open' : 'Closed'}</td><td>${list.confirmed}</td></tr>`).join(''))
+        <td class="wrap-anywhere">${escape(list.admin_name)}</td><td>${list.public_signup ? 'Open' : 'Closed'}</td><td>${activeCountLabel(list.active_confirmed, state.overview.active_recipient_limit)}</td></tr>`).join(''))
       : `<p class="${emptyText}">Create a list to get started.</p>`}
   </section>`;
 }
@@ -583,11 +583,14 @@ function listActions(list) {
 }
 
 const eligibleRecipients = list => list.recipients.filter(recipient => recipient.active && recipient.status === 'confirmed');
+const activeRecipientCount = list => list.recipients.filter(recipient => recipient.active).length;
+const activeCountLabel = (count, limit) => count > limit ? `${limit}+` : count;
 
 function listView(list) {
-  const confirmed = list.recipients.filter(item => item.status === 'confirmed').length;
-  const pending = list.recipients.filter(item => item.status === 'pending').length;
-  const available = Math.max(0, list.recipient_limit - list.recipients.length);
+  const limit = list.active_recipient_limit;
+  const active = activeRecipientCount(list);
+  const confirmed = eligibleRecipients(list).length;
+  const available = Math.max(0, limit - active);
   const configured = listAddressesConfigured(list);
   return `${listActions(list)}<header>
     <hgroup class="min-w-0 max-w-prose">
@@ -603,9 +606,9 @@ function listView(list) {
       <div><dt class="font-semibold text-slate">Public signups</dt><dd class="mt-0.5">${list.public_signup ? 'Open' : 'Closed'}</dd></div>
     </dl>
     ${list.can_manage ? `<dl class="grid grid-cols-3 gap-3 border-t border-line pt-4 text-sm sm:gap-6 lg:border-t-0 lg:border-l lg:ps-6 lg:pt-0">
-      ${[['Confirmed', confirmed], ['Pending', pending], ['Available spots', available]].map(([label, number]) => `<div>
+      ${[['Active confirmed', confirmed], ['Active pending', active - confirmed], ['Active spots available', available]].map(([label, number]) => `<div>
         <dt class="text-xs font-semibold text-slate">${label}</dt>
-        <dd class="mt-1 font-display text-2xl leading-none tabular-nums">${number}</dd>
+        <dd class="mt-1 font-display text-2xl leading-none tabular-nums">${activeCountLabel(number, limit)}</dd>
       </div>`).join('')}
     </dl>` : ''}
   </section>
@@ -614,7 +617,7 @@ function listView(list) {
   <div class="mt-6 flex flex-wrap gap-x-3 border-b border-line px-1 sm:mt-8 sm:gap-x-6" role="tablist" aria-label="List views">
     ${views.map(([key, label]) => `<button id="tab-${key}" class="min-h-11 border-b-2 border-transparent px-2.5 text-sm font-semibold text-slate hover:text-ink aria-selected:border-ruby aria-selected:text-oxblood" type="button" role="tab" aria-selected="${key === state.view}" aria-controls="list-panel"${key === state.view ? '' : ' tabindex="-1"'}>${label}</button>`).join('')}
   </div>
-  ${state.view === 'compose' ? composeView(list, eligibleRecipients(list).length, configured) : state.view === 'activity' ? activityView(list) : recipientsView(list, configured)}` : readOnlyRoster(list)}`;
+  ${state.view === 'compose' ? composeView(list, confirmed, configured) : state.view === 'activity' ? activityView(list) : recipientsView(list, configured)}` : readOnlyRoster(list)}`;
 }
 
 const deliveryStatuses = {
@@ -640,7 +643,7 @@ function readOnlyRoster(list) {
     <td class="text-slate">${dateTime(recipient.confirmed_at)}</td></tr>`).join('');
   return `<section class="${panel} mt-5" aria-labelledby="read-only-roster-title">
     <hgroup class="px-5 py-5 sm:px-6"><h2 id="read-only-roster-title" class="${sectionTitle}">Recipients</h2>
-      <p class="${help} mt-1">${list.recipients.length} recipients · Read only</p></hgroup>
+      <p class="${help} mt-1">Read only</p></hgroup>
     ${rows ? scrollTable('Recipient roster', ['Email address', 'Status', 'Sending', 'Confirmed on'], rows)
       : `<p class="${emptyText}">This list has no recipients.</p>`}
   </section>`;
@@ -675,8 +678,13 @@ function syncSelection(scope) {
 }
 
 function recipientsView(list, configured) {
-  const active = list.recipients.filter(recipient => recipient.active).length;
-  const full = list.recipients.length >= list.recipient_limit;
+  const limit = list.active_recipient_limit;
+  const active = activeRecipientCount(list);
+  const excess = eligibleRecipients(list).length - limit;
+  const activeExcess = active - limit;
+  const overflowError = excess > 0 ? recipientOverageMessage(excess) : activeExcess > 0
+    ? `Turn off ${activeExcess} ${activeExcess === 1 ? 'address' : 'addresses'} to fit the ${limit} active spots.` : '';
+  const full = list.roster_full;
   const entries = list.recipients.map(recipient => {
     const email = escape(recipient.email);
     const id = escape(recipient.id);
@@ -696,12 +704,14 @@ function recipientsView(list, configured) {
   });
   return `<section ${tabPanel('recipients')} class="${panel} mt-5">
     <header class="${panelHeader}">
-      <hgroup><h2 class="${sectionTitle}">Recipients</h2><p class="${help} mt-1">${active} of ${list.active_recipient_limit} active · ${list.recipients.length} of ${list.recipient_limit} stored</p></hgroup>
+      <hgroup><h2 class="${sectionTitle}">Recipients</h2><p class="${help} mt-1">${Math.max(0, limit - active)} of ${limit} active spots available</p>
+      ${full ? `<p class="${help} mt-1">This list has no room for new addresses.</p>` : ''}</hgroup>
       <menu role="list" class="flex flex-wrap gap-2">
         <li><button class="${secondary}" type="button" id="command-import-recipients"${full ? ' disabled' : ''}>Import emails</button></li>
         <li><button class="${primary}" type="button" id="command-add-recipient"${configured && !full ? '' : ' disabled'}>${plus} Add recipient</button></li>
       </menu>
     </header>
+    ${overflowError ? `<p class="${alertText} px-5 pb-3 sm:px-6" role="alert">${overflowError}</p>` : ''}
     ${entries.length ? selectionControls('recipients', [
       ...(configured ? [['bulk-invite', 'Send invitations']] : []), ['bulk-remove', 'Remove selected', danger]
     ]) + scrollTable(`Recipients of ${escape(list.name)}`, [
@@ -755,7 +765,7 @@ function composeView(list, confirmed, configured) {
       </dialog>
       ${alertLine}
       <footer class="flex flex-wrap items-center justify-between gap-3">
-        <p class="${help}">${confirmed} active and confirmed</p>
+        <p class="${help}">${activeCountLabel(confirmed, list.active_recipient_limit)} active and confirmed</p>
         <button type="submit" class="${primary}"${confirmed && configured ? '' : ' disabled'}>Review &amp; send</button>
       </footer>
     </form>
@@ -906,7 +916,8 @@ async function loadDialogSection(status, load, render) {
 }
 
 const cancelButton = (autofocus = true) => `<button class="${secondary}" type="button" id="command-cancel-dialog"${autofocus ? ' autofocus' : ''}>Cancel</button>`;
-const alertLine = '<p class="text-sm leading-relaxed text-oxblood empty:sr-only" role="alert"></p>';
+const alertText = 'text-sm leading-relaxed text-oxblood empty:sr-only';
+const alertLine = `<p class="${alertText}" role="alert"></p>`;
 
 function listDialog(list) {
   function options(addresses, current, placeholder) {
@@ -1063,10 +1074,15 @@ function removeDialog(recipient) {
   </form>`);
 }
 
+function recipientCountLabel(count, limit) {
+  return count > limit ? `Limit of ${limit} recipients per send` : `${count} selected for this send`;
+}
+
 function reviewDialog(draft) {
   const recipients = eligibleRecipients(state.list);
   const excluded = new Set(draft.excludedRecipientIds ?? []);
   const count = recipients.filter(recipient => !excluded.has(recipient.id)).length;
+  const limit = state.list.active_recipient_limit;
   const images = activeImages(draft);
   const bytes = images.reduce((total, file) => total + (reuseSavedImage(file) ? file.size : reviewedUpload(file).file.size), 0);
   openDialog('Send this message?', `<form class="${formStack}" id="form-send-mailing">
@@ -1079,9 +1095,10 @@ function reviewDialog(draft) {
         ${recipients.map(recipient => `<li><label class="flex min-h-8 cursor-pointer items-center gap-2 text-sm wrap-anywhere">
           <input class="size-4 shrink-0 accent-ruby" type="checkbox" name="send-recipient" value="${escape(recipient.id)}"${excluded.has(recipient.id) ? '' : ' checked'}>
           ${escape(recipient.email)}</label></li>`).join('')}</ul>` : '<p class="text-sm text-slate">No active and confirmed recipients are available.</p>'}
-      <p class="${help}" id="send-recipient-count" role="status">${count} selected for this send</p>
+      <p class="${help}" id="send-recipient-count" role="status">${recipientCountLabel(count, limit)}</p>
+      <p class="${alertText}" id="send-recipient-error" role="alert">${count > limit ? recipientOverageMessage(count - limit) : ''}</p>
     </fieldset>
-    ${alertLine}<footer class="${actions}">${cancelButton()}<button class="${primary}" type="submit"${count ? '' : ' disabled'}>Send message</button></footer>
+    ${alertLine}<footer class="${actions}">${cancelButton()}<button class="${primary}" type="submit"${count && count <= limit ? '' : ' disabled'}>Send message</button></footer>
   </form>`);
 }
 
@@ -1408,6 +1425,17 @@ async function run(action, form, alert = form?.querySelector(':scope > [role="al
   }
 }
 
+async function loadConfirmation() {
+  const options = { params: { token: token ?? '' } };
+  try {
+    return await api('confirm', options);
+  } catch (error) {
+    if (error.status !== 404) throw error;
+    await new Promise(resolve => setTimeout(resolve, 750));
+    return api('confirm', options);
+  }
+}
+
 function showConfirmation(result, moveFocus = false) {
   if (result.status === 'confirmed') {
     publicCard('Subscription confirmed', `<p class="wrap-anywhere text-slate">You’ll receive new messages from ${escape(result.name)}.</p>`, moveFocus);
@@ -1523,6 +1551,8 @@ body.addEventListener('change', event => {
       try {
         const { active } = await api('set-recipient-active', { data: { list_id: state.list.id, id: recipient.id, active: input.checked } });
         recipient.active = active;
+        const summary = state.overview.lists.find(list => list.id === state.list.id);
+        if (summary) summary.active_confirmed = eligibleRecipients(state.list).length;
         dashboard();
         body.querySelector(`input[name="recipient-active"][value="${CSS.escape(recipient.id)}"]`)?.focus({ preventScroll: true });
         say(`${recipient.email} is ${active ? 'active' : 'off for future sends'}.`);
@@ -1539,8 +1569,10 @@ body.addEventListener('change', event => {
     const available = [...form.querySelectorAll('input[name="send-recipient"]')];
     draft.excludedRecipientIds = available.filter(checkbox => !checkbox.checked).map(checkbox => checkbox.value);
     const count = available.length - draft.excludedRecipientIds.length;
-    form.querySelector('#send-recipient-count').textContent = `${count} selected for this send`;
-    form.querySelector('button[type="submit"]').disabled = count === 0;
+    const limit = state.list.active_recipient_limit;
+    form.querySelector('#send-recipient-count').textContent = recipientCountLabel(count, limit);
+    form.querySelector('#send-recipient-error').textContent = count > limit ? recipientOverageMessage(count - limit) : '';
+    form.querySelector('button[type="submit"]').disabled = count === 0 || count > limit;
     queueDraftSave(state.list.id, draft);
     return;
   }
@@ -1825,7 +1857,7 @@ body.addEventListener('submit', event => {
         `<p class="text-slate">${instructions}</p>${ownerPasswordHelp()}<p><a class="${textLink}" href="/">Back to sign in</a></p>`, true);
     }
     if (action === 'confirm') {
-      const info = await api('confirm', { params: { token } });
+      const info = await loadConfirmation();
       const outcome = await api('confirm', { data: { token } });
       showConfirmation({ ...info, ...outcome }, true);
     }
@@ -2020,7 +2052,7 @@ try {
   if (publicAction === 'subscribe') {
     showSignup(await api('subscribe', { params: { list: signupListId ?? '' } }));
   } else if (publicAction === 'confirm') {
-    showConfirmation(await api('confirm', { params: { token: token ?? '' } }));
+    showConfirmation(await loadConfirmation());
   } else if (publicAction === 'unsubscribe') {
     showUnsubscribe(token ? await api('unsubscribe', { params: { token } }) : null);
   } else if (publicAction === 'admin-account') {
