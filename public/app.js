@@ -9,8 +9,9 @@ const dialog = document.querySelector('#dialog');
 const toast = document.querySelector('#toast');
 const query = new URLSearchParams(location.search);
 const publicRoutes = { '/subscribe': 'subscribe', '/privacy': 'unsubscribe', '/unsubscribe': 'unsubscribe' };
-const publicAction = publicRoutes[location.pathname] ?? query.get('action');
-const token = query.get('token');
+const confirmationPath = /^\/confirm\/([^/]+)\/?$/.exec(location.pathname);
+const publicAction = confirmationPath ? 'confirm' : publicRoutes[location.pathname] ?? query.get('action');
+const token = confirmationPath?.[1] ?? query.get('token');
 const signupListId = query.get('list');
 const sessionKey = 'seshets-lists-admin';
 let adminToken = ['subscribe', 'unsubscribe', 'confirm', 'admin-account', 'reset-admin-password'].includes(publicAction) ? null : sessionStorage.getItem(sessionKey);
@@ -205,17 +206,22 @@ function showPasswordReset() {
 
 function dashboard() {
   clearMessagePreviews();
-  const list = state.list;
+  const { list, user } = state;
   const showingAddresses = state.section === 'addresses';
   const showingOwner = state.section === 'owner';
   pageTitle(showingOwner ? ownerPages[state.ownerPage] : showingAddresses ? 'Email addresses' : (state.mailing?.subject ?? list?.name ?? 'Mailing lists'));
   renderPage(`<header class="col-span-full flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-b border-line bg-header px-4 py-3 sm:px-[max(2rem,calc((100%_-_76rem)/2))] sm:py-5">
       ${brand}
-      <nav aria-label="Administration">
+      <nav class="min-w-0 max-w-full" aria-label="Administration">
         <ul class="flex flex-wrap items-center gap-1 sm:gap-3">
-          ${state.user?.role === 'owner' ? `<li><a class="${navItem}" href="/#owner/lists"${showingOwner ? ' aria-current="page"' : ''}>Owner</a></li>` : ''}
-          ${state.user?.role === 'owner' ? `<li><a class="${navItem}" href="/#addresses"${showingAddresses ? ' aria-current="page"' : ''}>Email addresses</a></li>` : ''}
-          <li><button class="${quiet}" type="button" id="command-logout">Sign out</button></li>
+          ${user?.role === 'owner' ? `<li><a class="${navItem}" href="/#owner/lists"${showingOwner ? ' aria-current="page"' : ''}>Owner</a></li>` : ''}
+          ${user?.role === 'owner' ? `<li><a class="${navItem}" href="/#addresses"${showingAddresses ? ' aria-current="page"' : ''}>Email addresses</a></li>` : ''}
+          <li class="flex min-w-0 max-w-full items-center gap-1 sm:gap-3">
+            ${user ? `<p class="min-w-0 max-w-56 text-sm leading-snug font-semibold wrap-anywhere text-ink sm:text-right">
+              <span class="sr-only">Signed in as </span>${escape(user.name || user.email)}
+            </p>` : ''}
+            <button class="${quiet} shrink-0 whitespace-nowrap" type="button" id="command-logout">Sign out</button>
+          </li>
         </ul>
       </nav>
     </header>
@@ -1425,15 +1431,8 @@ async function run(action, form, alert = form?.querySelector(':scope > [role="al
   }
 }
 
-async function loadConfirmation() {
-  const options = { params: { token: token ?? '' } };
-  try {
-    return await api('confirm', options);
-  } catch (error) {
-    if (error.status !== 404) throw error;
-    await new Promise(resolve => setTimeout(resolve, 750));
-    return api('confirm', options);
-  }
+function loadConfirmation() {
+  return api('confirm', { params: { token: token ?? '' } });
 }
 
 function showConfirmation(result, moveFocus = false) {

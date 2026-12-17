@@ -34,7 +34,7 @@ export function startServer({ handler, port = 3000 }) {
         else res.end();
         return;
       }
-      const file = files.get(url.pathname);
+      const file = /^\/confirm\/[^/]+\/?$/.test(url.pathname) ? files.get('/') : files.get(url.pathname);
       if (!file) {
         res.writeHead(404).end('Not found');
         return;
