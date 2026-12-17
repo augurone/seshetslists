@@ -451,7 +451,9 @@ function ownerRecipients() {
   const { recipients = [], offset = 0, more = false } = state.ownerData;
   return `<section class="${panel} mt-5" aria-labelledby="owner-recipients-title">
     <header class="${panelHeader}"><h2 id="owner-recipients-title" class="${sectionTitle}">All recipients</h2></header>
-    ${recipients.length ? selectionControls('owner', [['owner-add-to-list', 'Add to a list'], ['owner-purge-recipients', 'Remove selected', danger]]) +
+    ${recipients.length ? selectionControls('owner', [
+      ['owner-add-to-list', 'Add to a list'], ['promote-member', 'Promote to admin'], ['owner-purge-recipients', 'Remove selected', danger]
+    ]) +
       scrollTable('All recipients', ['<span class="sr-only">Select</span>', 'Email address', 'Lists', 'Confirmed memberships'], recipients.map(person => `<tr>
         <td>${rowPicker('owner', person.id, person.email)}</td><th scope="row" class="wrap-anywhere">${escape(person.email)}</th><td>${person.lists}</td><td>${person.confirmed}</td></tr>`).join(''))
       : `<p class="${emptyText}">No recipients to show.</p>`}
@@ -599,7 +601,7 @@ function listView(list) {
   const available = Math.max(0, limit - active);
   const configured = listAddressesConfigured(list);
   return `${listActions(list)}<header>
-    <hgroup class="min-w-0 max-w-prose">
+    <hgroup class="min-w-0 max-w-full">
       ${heading(list.name)}
       ${list.description ? `<p class="${subtitle}">${escape(list.description)}</p>` : ''}
     </hgroup>
@@ -661,14 +663,21 @@ function rowPicker(scope, id, label) {
     name="${scope}-selection" value="${escape(id)}"${selection.has(id) ? ' checked' : ''}><span class="sr-only">Select ${escape(label)}</span></label>`;
 }
 
-function selectedMember() {
-  if (recipientSelection.size !== 1 || !state.list?.can_manage) return null;
-  const [id] = recipientSelection;
-  return state.list.recipients.find(recipient => recipient.id === id);
+function selectedMember(scope) {
+  const selection = scope === 'owner' ? ownerSelection : recipientSelection;
+  if (selection.size !== 1) return null;
+  const [id] = selection;
+  if (scope === 'owner') {
+    const member = state.ownerData.recipients?.find(recipient => recipient.id === id && recipient.recipient_id);
+    return member ? { id: member.recipient_id, email: member.email } : null;
+  }
+  if (!state.list?.can_manage) return null;
+  const member = state.list.recipients.find(recipient => recipient.id === id);
+  return member ? { id: member.id, email: member.email, listId: state.list.id } : null;
 }
 
-function selectionActionEnabled(action, selection) {
-  return action === 'promote-member' ? Boolean(selectedMember()) : selection.size > 0;
+function selectionActionEnabled(action, scope, selection) {
+  return action === 'promote-member' ? Boolean(selectedMember(scope)) : selection.size > 0;
 }
 
 function selectionControls(scope, actions) {
@@ -678,7 +687,7 @@ function selectionControls(scope, actions) {
     <button class="${quiet}" type="button" id="command-select-all--${scope}">Select all</button>
     <button class="${quiet}" type="button" id="command-clear-selection--${scope}">Clear selection</button>
     <output class="${help}">${selection.size} selected</output>
-    ${actions.map(([action, label, classes = secondary]) => `<button class="${classes}" type="button" id="command-${action}" name="selection-action"${selectionActionEnabled(action, selection) ? '' : ' disabled'}>${label}</button>`).join('')}
+    ${actions.map(([action, label, classes = secondary]) => `<button class="${classes}" type="button" id="command-${action}" name="selection-action"${selectionActionEnabled(action, scope, selection) ? '' : ' disabled'}>${label}</button>`).join('')}
   </fieldset>`;
 }
 
@@ -691,7 +700,7 @@ function syncSelection(scope) {
   if (!controls) return;
   controls.querySelector('output').value = `${selection.size} selected`;
   for (const button of controls.querySelectorAll('button[name="selection-action"]')) {
-    button.disabled = !selectionActionEnabled(button.id.slice('command-'.length), selection);
+    button.disabled = !selectionActionEnabled(button.id.slice('command-'.length), scope, selection);
   }
 }
 
@@ -1015,7 +1024,7 @@ function adminInviteDialog(member) {
   const action = member ? 'promote-member' : 'invite-admin';
   openDialog(member ? 'Promote to admin' : 'Invite administrator', `<form class="${formStack}" id="form-${action}">
     <label class="${field}">Name<input class="${input}" name="name" maxlength="100" autocomplete="off" required autofocus></label>
-    ${member ? `<input type="hidden" name="list_id" value="${escape(state.list.id)}">
+    ${member ? `${member.listId ? `<input type="hidden" name="list_id" value="${escape(member.listId)}">` : ''}
       <input type="hidden" name="recipient_id" value="${escape(member.id)}">
       <label class="${field}">Email address<input class="${input}" type="email" value="${escape(member.email)}" readonly></label>
       <p class="${help}">This member will get app administrator access after accepting the invitation.</p>` :
@@ -1748,7 +1757,7 @@ body.addEventListener('click', event => {
       `Delete ${state.list.name}, its memberships, messages, and delivery history?`, 'delete-list', 'Delete list');
     if (action === 'invite-admin') adminInviteDialog();
     if (action === 'promote-member') {
-      const member = selectedMember();
+      const member = selectedMember(state.section === 'owner' ? 'owner' : 'recipients');
       if (member) adminInviteDialog(member);
     }
     if (action === 'resend-admin') {
@@ -1922,9 +1931,11 @@ body.addEventListener('submit', event => {
     if (action === 'promote-member') {
       await api('promote-member', { data });
       dialog.close();
-      recipientSelection.clear();
-      syncSelection('recipients');
-      body.querySelector('#list-panel')?.focus();
+      const scope = data.list_id ? 'recipients' : 'owner';
+      const selection = scope === 'owner' ? ownerSelection : recipientSelection;
+      selection.clear();
+      syncSelection(scope);
+      body.querySelector(scope === 'owner' ? '#command-select-all--owner' : '#list-panel')?.focus();
       say('Administrator invitation sent.');
     }
     if (action === 'remove-admin') {
