@@ -479,8 +479,11 @@ function ownerRecipients() {
     ${recipients.length ? selectionControls('owner', [
       ['owner-add-to-list', 'Add to a list'], ['promote-member', 'Promote to admin'], ['owner-purge-recipients', 'Remove selected', danger]
     ]) +
-      scrollTable('All recipients', ['<span class="sr-only">Select</span>', 'Email address', 'Lists', 'Confirmed memberships'], recipients.map(person => `<tr>
-        <td>${rowPicker('owner', person.id, person.email)}</td><th scope="row" class="wrap-anywhere">${escape(person.email)}</th><td>${person.lists}</td><td>${person.confirmed}</td></tr>`).join(''))
+      scrollTable('All recipients', ['<span class="sr-only">Select</span>', 'Email address', 'Lists', 'Confirmed memberships'], recipients.map(person => {
+        const links = person.confirmed_lists.map(list => `<a class="${textLink}" href="/${escape(listRoute(list.id))}">${escape(list.name)}</a>`).join(', ');
+        return `<tr><td>${rowPicker('owner', person.id, person.email)}</td><th scope="row" class="wrap-anywhere">${escape(person.email)}</th>
+          <td>${person.lists}</td><td class="wrap-anywhere">${links || '—'}</td></tr>`;
+      }).join(''))
       : `<p class="${emptyText}">No recipients to show.</p>`}
     ${offset || more ? `<nav class="flex flex-wrap items-center gap-3 border-t border-line px-5 py-3" aria-label="Recipient pages">
       ${offset ? `<a class="${quiet}" href="/#owner/recipients/${offset - 100}">Previous page</a>` : ''}
@@ -1588,6 +1591,10 @@ function loadConfirmation() {
 }
 
 function showConfirmation(result, moveFocus = false) {
+  if (result.status === 'approved') {
+    publicCard('Subscription approved by admin', '', moveFocus);
+    return;
+  }
   if (result.status === 'confirmed') {
     publicCard('Subscription confirmed', `<p class="wrap-anywhere text-slate">You’ll receive new messages from ${escape(result.name)}.</p>`, moveFocus);
     return;
@@ -2026,6 +2033,7 @@ body.addEventListener('submit', event => {
     }
     if (action === 'confirm') {
       const info = await loadConfirmation();
+      if (info.status === 'approved') return showConfirmation(info, true);
       const outcome = await api('confirm', { data: { token } });
       showConfirmation({ ...info, ...outcome }, true);
     }

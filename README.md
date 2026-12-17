@@ -102,11 +102,11 @@ If you already have `DREAMHOST_SENDERS` and `DREAMHOST_REPLY_FORWARDERS`, copy t
 
 ### Invite recipients and manage sending
 
-- **Add recipient** sends a confirmation invitation valid for seven days. **Import emails** accepts comma- or newline-separated addresses and creates pending memberships. Select pending recipients and choose **Send invitations** to invite them.
-- App owners can select the **Approve membership** checkmark on a pending recipient to confirm that membership directly without sending an email.
+- **Add recipient** sends an invitation that gives the recipient up to seven days to confirm. **Import emails** accepts comma- or newline-separated addresses and creates pending memberships. Select pending recipients and choose **Send invitations** to invite them.
+- Use the **Approve membership** checkmark in the list’s **Recipients** tab when the recipient has already given you permission to add them. The primary owner and co-owner can approve pending imports, invitations, and public signups. Approval uses the same membership record and sends no email. Any existing confirmation link becomes a read-only **Subscription approved by admin** page. The invitation’s unsubscribe link continues to work.
 - Public signups are off by default. To open a list, enable **Allow public signups** and use **Signup link & QR** to copy its form URL or download the QR as a PNG. Public signup sends a confirmation email. Unconfirmed public signups release their spot seven days after their latest invitation. Turning signups off closes the form, including for existing QR codes.
 - A list has **93 active sending spots**. Additional recipients start with sending off and stay on the roster. Use the **Sending** checkbox to pause or reactivate them. Pausing also skips any waiting deliveries to that recipient. The roster flags when more than 93 are active, and **Review & send** blocks sends to more than 93 confirmed addresses.
-- Each membership is confirmed separately. **Remove** and **Remove selected** remove memberships from the current list. A personal unsubscribe link lets a recipient leave one list or delete their address and leave all lists. Mailing totals retain anonymous delivery records.
+- Each membership is confirmed separately. **Owner → Recipients** links to each list where the address is confirmed. **Remove** and **Remove selected** remove memberships from the current list. A personal unsubscribe link lets a recipient leave one list or delete their address and leave all lists. Mailing totals retain anonymous delivery records.
 
 ### Compose and check delivery
 
@@ -123,8 +123,10 @@ Seshet's Lists budgets up to 93 SMTP attempts per mailbox per rolling hour, incl
 | --- | --- |
 | Administrator | View lists and their rosters. Duplicate a list into a private copy with an empty roster and history. |
 | Primary list admin or co-admin | Manage that list, its recipients, and its co-admins. Send mail and promote a member. |
-| App owner or co-owner | Manage all lists and admins. Access **System Settings**, backups, and the password recovery log. |
+| App owner or co-owner | Manage all lists and admins, including direct membership approval. Access **System Settings**, backups, and the password recovery log. |
 | Primary app owner | Assign one existing admin as co-owner and purge the database. |
+
+An app has one primary owner and at most one co-owner. Keep a working email address for at least one owner. Set `OWNER_EMAIL` for the primary owner's address. A co-owner uses the email address they accepted their admin invitation with.
 
 To promote a member, select one eligible recipient on a list you manage and choose **Promote to admin**. Enter their name to send an invitation to their existing address and assign them to the list as co-admin. They can sign in and manage it after accepting. To invite an admin without assigning a list, use **Owner → Administrators** or promote a recipient from **Owner → Recipients**.
 
@@ -132,7 +134,7 @@ Admins sign in with the email that received their invitation and the password th
 
 ### Privacy and access
 
-Pages request that search engines keep them out of results. Public signup and privacy pages are accessible by URL. Confirmation and admin invitation forms use the address fixed in the link. Someone with a forwarded, unused link can act on that address until the link expires. The dashboard holds sign-in state in browser session storage. The app sets no cookies.
+Pages request that search engines keep them out of results. Public signup and privacy pages are accessible by URL. Anyone holding an active confirmation or admin invitation link can use it for the address associated with the link. The dashboard holds sign-in state in browser session storage. The app sets no cookies.
 
 ## Deploy to Vercel
 
