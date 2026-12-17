@@ -673,7 +673,7 @@ function selectedMember(scope) {
   }
   if (!state.list?.can_manage) return null;
   const member = state.list.recipients.find(recipient => recipient.id === id);
-  return member ? { id: member.id, email: member.email, listId: state.list.id } : null;
+  return member ? { id: member.id, email: member.email, listId: state.list.id, listName: state.list.name } : null;
 }
 
 function selectionActionEnabled(action, scope, selection) {
@@ -984,9 +984,12 @@ function listTeamDialog(list, opener) {
       <fieldset class="grid gap-1">
         <legend class="mb-2 text-sm font-semibold">Co-admins</legend>
         <p class="${help}">Co-admins share full control of this list.</p>
-        ${choices.length ? `<ul role="list" class="max-h-60 overflow-y-auto">${choices.map(admin => `<li><label class="flex min-h-11 items-center gap-2 text-sm wrap-anywhere">
+        ${choices.length ? `<ul role="list" class="max-h-60 overflow-y-auto">${choices.map(admin => `<li><label class="flex min-h-11 items-center gap-3 text-sm">
           <input class="size-4 shrink-0 accent-ruby" type="checkbox" name="coadmins" value="${escape(admin.id)}"${admin.coadmin ? ' checked' : ''}>
-          <span>${escape(admin.name)} <span class="text-slate">${escape(admin.email)}</span></span></label></li>`).join('')}</ul>` : `<p class="${help}">No other administrators are available.</p>`}
+          <span class="flex min-w-0 flex-wrap items-baseline gap-x-4 gap-y-0.5 wrap-anywhere">
+            <span class="font-semibold text-ink">${escape(admin.name)}</span>
+            <span class="text-slate">${escape(admin.email)}</span>
+          </span></label></li>`).join('')}</ul>` : `<p class="${help}">No other administrators are available.</p>`}
       </fieldset>
       ${alertLine}<footer class="${actions}">${cancelButton()}<button class="${primary}" type="submit">Save list admins</button></footer>
     </form>`;
@@ -1027,7 +1030,7 @@ function adminInviteDialog(member) {
     ${member ? `${member.listId ? `<input type="hidden" name="list_id" value="${escape(member.listId)}">` : ''}
       <input type="hidden" name="recipient_id" value="${escape(member.id)}">
       <label class="${field}">Email address<input class="${input}" type="email" value="${escape(member.email)}" readonly></label>
-      <p class="${help}">This member will get app administrator access after accepting the invitation.</p>` :
+      <p class="${help}">${member.listId ? `This member will become a co-admin of <strong>${escape(member.listName)}</strong> after accepting the invitation.` : 'This member will get app administrator access after accepting the invitation.'}</p>` :
     `<label class="${field}">Email address<input class="${input}" name="email" type="email" autocomplete="off" required></label>`}
     ${alertLine}<footer class="${actions}">${cancelButton(false)}<button class="${primary}" type="submit">Send invitation</button></footer>
   </form>`);
@@ -1936,7 +1939,7 @@ body.addEventListener('submit', event => {
       selection.clear();
       syncSelection(scope);
       body.querySelector(scope === 'owner' ? '#command-select-all--owner' : '#list-panel')?.focus();
-      say('Administrator invitation sent.');
+      say(data.list_id ? 'Co-admin invitation sent.' : 'Administrator invitation sent.');
     }
     if (action === 'remove-admin') {
       await api('remove-admin', { data });
