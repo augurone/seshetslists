@@ -95,6 +95,13 @@ CREATE TABLE IF NOT EXISTS mailing_jobs (
   id TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS mailing_job_initiators (
+  mailing_id TEXT PRIMARY KEY NOT NULL REFERENCES mailing_jobs(mailing_id) ON DELETE CASCADE,
+  admin_id TEXT REFERENCES admin_accounts(id),
+  retry_at INTEGER,
+  retried INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS mailing_html (
   mailing_id TEXT PRIMARY KEY NOT NULL REFERENCES mailings(id) ON DELETE CASCADE,
   html TEXT NOT NULL

@@ -7,8 +7,8 @@ import { createClient } from '@libsql/client';
 import { exportBackup, purgeDatabase, restoreBackup } from '../lib/backup.js';
 import { databaseQueries } from '../lib/db.js';
 import { createHandler } from '../lib/handler.js';
-import { localMailingQueue, nextBatchDelay } from '../lib/mailing-queue.js';
-import { readConfig } from '../lib/security.js';
+import { deliverQueuedBatch, localMailingQueue, mailingDelayNotice, mailingRetryDelay, mailingTopic, nextBatchDelay } from '../lib/mailing-queue.js';
+import { adminSessionToken, readConfig } from '../lib/security.js';
 import { createService } from '../lib/service.js';
 
 const sender = 'sender@example.test';
@@ -36,9 +36,9 @@ async function fixture(t, count, { enqueueMailing, deliver = message => ({ accep
   });
   const handler = createHandler({ database, config, transportFactory, service, enqueueMailing: enqueueMailing ?? queue.enqueue });
   let token;
-  async function post(action, data, signal) {
+  async function post(action, data, signal, bearer = token) {
     const headers = { Origin: config.origin, 'Content-Type': 'application/json' };
-    if (token) headers.Authorization = `Bearer ${token}`;
+    if (bearer) headers.Authorization = `Bearer ${bearer}`;
     return handler(new Request(`${config.origin}/api/mail?action=${action}`, {
       method: 'POST', headers, signal, body: JSON.stringify(data)
     }));
@@ -59,7 +59,11 @@ async function fixture(t, count, { enqueueMailing, deliver = message => ({ accep
         [randomUUID(), list, email, randomUUID()]);
     }
   });
-  return { database, post, service, message: { id: randomUUID(), list_id: list, subject: 'Update', body: 'Hello.' } };
+  return { config, database, post, service, message: { id: randomUUID(), list_id: list, subject: 'Update', body: 'Hello.' } };
+}
+
+async function elapseRetry(database, id) {
+  await database.query('UPDATE mailing_job_initiators SET retry_at = unixepoch() - 1 WHERE mailing_id = ?1', [id]);
 }
 
 test('Send completes multiple batches after the initiating client disconnects', { timeout: 6000 }, async t => {
@@ -119,8 +123,11 @@ test('A quota pause retains waiting deliveries for the background worker', async
   assert.equal((await post('create-mailing', message)).status, 202);
   const first = await service.sendBatch(job);
   assert.equal(first.remaining, 1);
-  assert.equal(nextBatchDelay(first), 3600);
+  assert.equal(nextBatchDelay(first), mailingRetryDelay);
+  assert.equal(first.notice, mailingDelayNotice + ' The mailbox has reached its sending limit.');
   await database.query('UPDATE senders SET paused_until = NULL WHERE email = ?1', [sender]);
+  assert.ok(nextBatchDelay(await service.sendBatch(job)) >= mailingRetryDelay - 1);
+  await elapseRetry(database, message.id);
   assert.equal(nextBatchDelay(await service.sendBatch(job)), undefined);
   const { rows: [delivery] } = await database.query('SELECT status FROM deliveries WHERE mailing_id = ?1', [message.id]);
   assert.equal(delivery.status, 'accepted');
@@ -142,4 +149,142 @@ test('An old job cannot send deliveries from a restored backup', async t => {
   await service.sendBatch(jobs[1]);
   const { rows: [sent] } = await database.query('SELECT status FROM deliveries WHERE mailing_id = ?1', [message.id]);
   assert.equal(sent.status, 'accepted');
+});
+
+test('SMTP connection setup failures defer, but unknown outcomes pause the rest of the mailing', async t => {
+  const jobs = [];
+  let attempts = 0;
+  const { post, message, database, service } = await fixture(t, 3, {
+    enqueueMailing: job => jobs.push(job),
+    deliver(mail) {
+      attempts++;
+      if (attempts === 1) throw Object.assign(new Error('Connection timed out'), { code: 'ETIMEDOUT', timeoutType: 'CONNECT_TIMEOUT' });
+      if (attempts === 2) throw Object.assign(new Error('Connection ended'), { code: 'ETIMEDOUT', timeoutType: 'SOCKET_TIMEOUT', command: 'CONN' });
+      return { accepted: mail.envelope.to };
+    }
+  });
+  assert.equal((await post('create-mailing', message)).status, 202);
+  const first = await service.sendBatch(jobs[0]);
+  assert.equal(first.remaining, 3);
+  assert.equal(nextBatchDelay(first), mailingRetryDelay);
+  await elapseRetry(database, message.id);
+  const uncertain = await service.sendBatch(jobs[0]);
+  assert.equal(uncertain.remaining, 2);
+  assert.equal(nextBatchDelay(uncertain), undefined);
+  assert.equal(nextBatchDelay(await service.sendBatch(jobs[0])), undefined);
+  assert.equal(attempts, 2);
+  assert.equal((await post('resume-mailing', { id: message.id })).status, 202);
+  await service.sendBatch(jobs[1]);
+  const { rows } = await database.query('SELECT status FROM deliveries WHERE mailing_id = ?1 ORDER BY status', [message.id]);
+  assert.deepEqual(rows.map(row => row.status), ['accepted', 'accepted', 'unknown']);
+});
+
+test('An abandoned in-flight delivery pauses the remaining deliveries', async t => {
+  let job;
+  const { post, message, database, service } = await fixture(t, 2, {
+    enqueueMailing: value => { job = value; },
+    deliver: () => assert.fail('An uncertain mailing must pause')
+  });
+  assert.equal((await post('create-mailing', message)).status, 202);
+  await database.query("UPDATE deliveries SET status = 'sending' WHERE id = (SELECT min(id) FROM deliveries WHERE mailing_id = ?1)", [message.id]);
+  const result = await service.sendBatch(job);
+  assert.match(result.notice, /delivery outcome is unknown/);
+  assert.equal(result.remaining, 1);
+  assert.equal(nextBatchDelay(result), undefined);
+});
+
+test('Revoking the initiating co-admin stops later recipients and a current manager can resume', async t => {
+  const jobs = [];
+  const received = [];
+  const { config, post, message, database, service } = await fixture(t, 2, {
+    enqueueMailing: job => jobs.push(job),
+    async deliver(mail) {
+      received.push(mail.envelope.to[0]);
+      if (received.length === 1) assert.equal((await post('save-list-team', { id: message.list_id, coadmins: [] })).status, 200);
+      return { accepted: mail.envelope.to };
+    }
+  });
+  const account = { id: randomUUID(), session_version: randomUUID() };
+  await database.query(`INSERT INTO admin_accounts (id, email, name, password_hash, session_version)
+    VALUES (?1, 'coadmin@example.test', 'Co-admin', 'test', ?2)`, [account.id, account.session_version]);
+  assert.equal((await post('save-list-team', { id: message.list_id, coadmins: [account.id] })).status, 200);
+  assert.equal((await post('create-mailing', message, undefined, adminSessionToken(config, account))).status, 202);
+  const stopped = await service.sendBatch(jobs[0]);
+  assert.match(stopped.notice, /no longer manages/);
+  assert.equal(stopped.remaining, 1);
+  assert.equal(nextBatchDelay(stopped), undefined);
+  assert.equal(received.length, 1);
+  assert.equal((await post('resume-mailing', { id: message.id })).status, 202);
+  await service.sendBatch(jobs[1]);
+  assert.equal(new Set(received).size, 2);
+});
+
+test('A deferred batch publishes a new message with its own retention window', async () => {
+  const job = { id: randomUUID(), jobId: randomUUID() };
+  const publications = [];
+  const publish = async (topic, payload, options) => publications.push({ topic, payload, options });
+  const waitForQuota = async () => ({ retryAfterSeconds: mailingRetryDelay });
+  await deliverQueuedBatch(job, 'first', waitForQuota, publish);
+  await deliverQueuedBatch(job, 'first', waitForQuota, publish);
+  await deliverQueuedBatch(job, 'second', waitForQuota, publish);
+  assert.deepEqual(publications[0], publications[1]);
+  assert.notEqual(publications[0].options.idempotencyKey, publications[2].options.idempotencyKey);
+  assert.ok(publications.every(({ topic, options, payload }) =>
+    topic === mailingTopic && options.delaySeconds === mailingRetryDelay && payload.jobId === job.jobId));
+});
+
+test('An SMTP deferral gets one automatic attempt after 60 minutes', async t => {
+  let job;
+  let attempts = 0;
+  const { post, message, database, service } = await fixture(t, 2, {
+    enqueueMailing: value => { job = value; },
+    deliver() {
+      attempts++;
+      throw Object.assign(new Error('Temporarily deferred'), { responseCode: 451, command: 'RCPT TO' });
+    }
+  });
+  assert.equal((await post('create-mailing', message)).status, 202);
+  assert.equal(nextBatchDelay(await service.sendBatch(job)), 60 * 60);
+  assert.ok(nextBatchDelay(await service.sendBatch(job)) >= 60 * 60 - 1);
+  assert.equal(attempts, 1);
+  await elapseRetry(database, message.id);
+  const paused = await service.sendBatch(job);
+  assert.match(paused.notice, /Automatic retry stopped/);
+  assert.equal(nextBatchDelay(paused), undefined);
+  assert.equal(paused.remaining, 2);
+  assert.equal(nextBatchDelay(await service.sendBatch(job)), undefined);
+  assert.equal(attempts, 2);
+});
+
+test('A recipient rejection removes only that delivery while a policy refusal pauses the mailing', async t => {
+  let job;
+  const attempted = [];
+  const { post, message, database, service } = await fixture(t, 3, {
+    enqueueMailing: value => { job = value; },
+    deliver(mail) {
+      attempted.push(mail.envelope.to[0]);
+      const response = attempted.length === 1 ? '550 5.1.1 No such user' : '550 5.7.1 Delivery not authorized';
+      throw Object.assign(new Error(response), { response, responseCode: 550, command: 'RCPT TO' });
+    }
+  });
+  assert.equal((await post('create-mailing', message)).status, 202);
+  const paused = await service.sendBatch(job);
+  assert.match(paused.notice, /security or delivery policy/);
+  assert.equal(nextBatchDelay(paused), undefined);
+  assert.equal(nextBatchDelay(await service.sendBatch(job)), undefined);
+  assert.deepEqual(attempted, ['member0@example.test', 'member1@example.test']);
+  const { rows } = await database.query('SELECT status FROM deliveries WHERE mailing_id = ?1 ORDER BY id', [message.id]);
+  assert.deepEqual(rows.map(row => row.status), ['failed', 'pending', 'pending']);
+});
+
+test('Activity reports a queue delay and shows when the automatic queue retry has stopped', async t => {
+  let job;
+  const { post, message, database, service } = await fixture(t, 1, { enqueueMailing: value => { job = value; } });
+  assert.equal((await post('create-mailing', message)).status, 202);
+  await service.noteQueueFailure(job, true);
+  const { rows: [delayed] } = await database.query('SELECT notice FROM mailings WHERE id = ?1', [message.id]);
+  assert.equal(delayed.notice, mailingDelayNotice);
+  await service.noteQueueFailure(job, false);
+  const { rows: [paused] } = await database.query('SELECT notice FROM mailings WHERE id = ?1', [message.id]);
+  assert.match(paused.notice, /Background sending paused/);
 });

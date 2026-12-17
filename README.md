@@ -154,7 +154,9 @@ With Vercel system variables enabled, setup rejects a Turso branch named for the
 
 ### Background mail delivery
 
-Preview and Production use Vercel Queues to run delivery batches for the deployment that queued them. Turso tracks each recipient’s delivery status. The worker retries quota pauses and temporary SMTP deferrals. For local development, the running Node.js server processes the same batches after the tab closes. [Vercel Queues](https://vercel.com/docs/queues)
+Preview and Production use Vercel Queues to run delivery batches. Each delayed batch gets a fresh queue message. Turso tracks deliveries, and the worker checks that the administrator who queued the mailing still manages the list before sending. A quota pause or temporary SMTP deferral gets one automatic retry after 60 minutes. A repeated stall, an unknown delivery outcome, or a permanent SMTP policy refusal pauses the mailing for review in **Activity**. A current list manager can then resume the waiting deliveries. For local development, the running Node.js server processes the same batches after the tab closes. [Vercel Queues](https://vercel.com/docs/queues)
+
+The first deployment with sender tracking pauses older jobs whose initiating administrator was never recorded. A list manager can resume their waiting deliveries from **Activity**.
 
 ### Deploy from GitHub
 

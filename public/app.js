@@ -1229,7 +1229,7 @@ function deliveryReport(mailing) {
     ['Unknown', mailing.unknown], ['Skipped', mailing.skipped]];
   return `<section id="delivery-report" class="${panel} mt-5" aria-labelledby="delivery-report-title">
     <header class="${panelHeader}">
-      <hgroup><h2 id="delivery-report-title" class="${sectionTitle}">Delivery report</h2><p class="${help} mt-1">${mailing.total} ${mailing.total === 1 ? 'recipient' : 'recipients'}</p></hgroup>
+      <hgroup><h2 id="delivery-report-title" tabindex="-1" class="${sectionTitle}">Delivery report</h2><p class="${help} mt-1">${mailing.total} ${mailing.total === 1 ? 'recipient' : 'recipients'}</p></hgroup>
       ${mailing.remaining ? `<button class="${secondary}" type="button" id="command-resume--${escape(mailing.id)}">Resume sending</button>` : ''}
     </header>
     <dl class="grid grid-cols-2 gap-x-5 gap-y-3 px-5 pb-4 sm:grid-cols-5 sm:px-6">
@@ -1256,33 +1256,40 @@ async function showMailing(id, navigate = true) {
   if (navigate) focusHeading();
 }
 
-function refreshDeliveryReport(mailing) {
-  if (!mailing.remaining || mailing.notice) return;
+function refreshDeliveryReport(mailing, delay = mailing.notice ? 15000 : 4000) {
+  if (!mailing.remaining) return;
   setTimeout(async () => {
     if (state.mailing !== mailing) return;
     if (document.hidden || state.busy) {
-      refreshDeliveryReport(mailing);
+      refreshDeliveryReport(mailing, delay);
       return;
     }
     try {
       const updated = await api('mailing-detail', { params: { id: mailing.id, list: mailing.list_id } });
       if (state.mailing !== mailing) return;
+      if (state.busy) {
+        refreshDeliveryReport(mailing, delay);
+        return;
+      }
       const report = document.getElementById('delivery-report');
       if (!report) return;
       const rendered = deliveryReport(updated);
       if (rendered !== deliveryReport(mailing)) {
-        if (report.contains(document.activeElement)) {
-          refreshDeliveryReport(mailing);
-          return;
-        }
+        const focusedId = report.contains(document.activeElement) ? document.activeElement.id : null;
         report.outerHTML = rendered;
+        if (focusedId !== null) {
+          const focus = document.getElementById(focusedId) ?? document.getElementById('delivery-report-title');
+          focus?.focus({ preventScroll: true });
+        }
       }
       state.mailing = updated;
       refreshDeliveryReport(updated);
-    } catch {
-      // The report can still be opened again from Activity.
+    } catch (error) {
+      if (state.mailing !== mailing) return;
+      if ([401, 403, 404].includes(error.status)) say(error.message);
+      else refreshDeliveryReport(mailing, Math.min(delay * 2, 30000));
     }
-  }, 4000);
+  }, delay);
 }
 
 function loadImage(file) {

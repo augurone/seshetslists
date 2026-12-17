@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { createClient } from '@libsql/client';
 import { openTursoClient } from '../lib/db.js';
 import { loadEnvironment } from '../lib/environment.js';
+import { pauseUnattributedMailings } from '../lib/mailing-queue.js';
 import { pauseOverflowRecipients } from '../lib/recipient-limits.js';
 
 const schemaObjects = `SELECT name, type, sql FROM sqlite_schema
@@ -36,6 +37,7 @@ async function installMissingSchema(client, expected) {
     if (!missing.length) return [];
     const statements = missing.map(object => object.sql);
     if (missing.some(object => object.name === 'inactive_recipients')) statements.push(pauseOverflowRecipients);
+    if (missing.some(object => object.name === 'mailing_job_initiators')) statements.push(...pauseUnattributedMailings);
     await tx.batch(statements);
     const remaining = missingSchemaObjects(expected, (await tx.execute(schemaObjects)).rows);
     if (remaining.length) throw new Error(`Turso schema setup did not create: ${remaining.map(object => object.name).join(', ')}.`);
