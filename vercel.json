@@ -4,7 +4,13 @@
   "buildCommand": "npm run build:vercel",
   "outputDirectory": "dist",
   "env": { "NODE_OPTIONS": "--experimental-require-module" },
-  "functions": { "api/mail.js": { "maxDuration": 90 } },
+  "functions": {
+    "api/mail.js": { "maxDuration": 90 },
+    "api/mailing-worker.js": {
+      "maxDuration": 90,
+      "experimentalTriggers": [{ "type": "queue/v2beta", "topic": "seshets-list-mailings" }]
+    }
+  },
   "rewrites": [
     { "source": "/subscribe", "destination": "/index.html" },
     { "source": "/confirm/:token", "destination": "/index.html" },

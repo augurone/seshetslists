@@ -1,16 +1,11 @@
-import { createApp } from '../lib/app.js';
-import { loadEnvironment } from '../lib/environment.js';
-
-let app;
+import { vercelApp } from '../lib/vercel-app.js';
 
 export default {
   async fetch(request) {
     let handler;
     try {
-      app ??= Promise.resolve().then(() => createApp(loadEnvironment()));
-      ({ handler } = await app);
+      ({ handler } = await vercelApp());
     } catch {
-      app = undefined;
       return Response.json({ error: "Check the server configuration for Seshet's Lists." },
         { status: 503, headers: { 'Cache-Control': 'no-store' } });
     }

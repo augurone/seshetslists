@@ -1197,8 +1197,6 @@ function legacyMarkup(text) {
 function mailingDetailView(mailing) {
   const draft = drafts.get(state.list.id);
   const replaceDraft = Boolean(draft?.subject || draft?.inlineImages.size || (draft?.html && draft.html !== '<p></p>'));
-  const counts = [['Accepted', mailing.accepted], ['Remaining', mailing.remaining], ['Failed', mailing.failed],
-    ['Unknown', mailing.unknown], ['Skipped', mailing.skipped]];
   return `${listActions(state.list)}<header class="mb-6 grid items-start gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
     <hgroup class="min-w-0 max-w-prose">
       ${heading(mailing.subject)}
@@ -1223,7 +1221,13 @@ function mailingDetailView(mailing) {
       </li>`).join('')}</ul>
     </footer>` : ''}
   </article>
-  <section class="${panel} mt-5" aria-labelledby="delivery-report-title">
+  ${deliveryReport(mailing)}`;
+}
+
+function deliveryReport(mailing) {
+  const counts = [['Accepted', mailing.accepted], ['Remaining', mailing.remaining], ['Failed', mailing.failed],
+    ['Unknown', mailing.unknown], ['Skipped', mailing.skipped]];
+  return `<section id="delivery-report" class="${panel} mt-5" aria-labelledby="delivery-report-title">
     <header class="${panelHeader}">
       <hgroup><h2 id="delivery-report-title" class="${sectionTitle}">Delivery report</h2><p class="${help} mt-1">${mailing.total} ${mailing.total === 1 ? 'recipient' : 'recipients'}</p></hgroup>
       ${mailing.remaining ? `<button class="${secondary}" type="button" id="command-resume--${escape(mailing.id)}">Resume sending</button>` : ''}
@@ -1248,7 +1252,37 @@ async function showMailing(id, navigate = true) {
   const route = activityRoute(state.list.id, id);
   if (location.hash !== route) history[navigate ? 'pushState' : 'replaceState'](null, '', route);
   dashboard();
+  refreshDeliveryReport(state.mailing);
   if (navigate) focusHeading();
+}
+
+function refreshDeliveryReport(mailing) {
+  if (!mailing.remaining || mailing.notice) return;
+  setTimeout(async () => {
+    if (state.mailing !== mailing) return;
+    if (document.hidden || state.busy) {
+      refreshDeliveryReport(mailing);
+      return;
+    }
+    try {
+      const updated = await api('mailing-detail', { params: { id: mailing.id, list: mailing.list_id } });
+      if (state.mailing !== mailing) return;
+      const report = document.getElementById('delivery-report');
+      if (!report) return;
+      const rendered = deliveryReport(updated);
+      if (rendered !== deliveryReport(mailing)) {
+        if (report.contains(document.activeElement)) {
+          refreshDeliveryReport(mailing);
+          return;
+        }
+        report.outerHTML = rendered;
+      }
+      state.mailing = updated;
+      refreshDeliveryReport(updated);
+    } catch {
+      // The report can still be opened again from Activity.
+    }
+  }, 4000);
 }
 
 function loadImage(file) {
@@ -1482,32 +1516,11 @@ document.addEventListener('visibilitychange', async () => {
   }
 });
 
-async function processMailing(id) {
-  state.view = 'activity';
-  const detailId = state.mailing?.id;
-  history.replaceState(null, '', activityRoute(state.list.id, detailId));
-  dashboard();
-  focusActivity();
-  say(`Sending through ${deliveryProvider()}…`, true);
-  let result;
-  try {
-    do {
-      result = await api('send-batch', { data: { id } });
-      if (result.remaining && !result.notice) say(`${result.accepted} accepted by ${deliveryProvider()}. Sending continues…`, true);
-    } while (result.remaining && !result.notice);
-    say(result.notice || `${result.accepted} of ${result.total} messages accepted by ${deliveryProvider()}.`);
-  } catch (error) {
-    say(error.message);
-  } finally {
-    await refreshList('activity');
-    if (detailId) await showMailing(detailId, false);
-    focusActivity();
-  }
-}
-
-function focusActivity() {
-  if (state.mailing) focusHeading();
-  else body.querySelector('#list-panel').focus();
+async function showQueuedMailing(id) {
+  say('Mailing queued. You can close this tab while it sends.');
+  await refreshList('activity');
+  await showMailing(id, false);
+  focusHeading();
 }
 
 async function openView(view, draft) {
@@ -1926,7 +1939,10 @@ body.addEventListener('click', event => {
       messageEditor.commands.focus(undefined, { scrollIntoView: false });
       say('Image removed.');
     }
-    if (action === 'resume') await processMailing(id);
+    if (action === 'resume') {
+      await api('resume-mailing', { data: { id } });
+      await showQueuedMailing(id);
+    }
     if (action === 'logout') {
       await api('logout', { data: {} });
       say('');
@@ -2188,7 +2204,7 @@ body.addEventListener('submit', event => {
       }
       await discardDraft(state.list.id);
       dialog.close();
-      await processMailing(id);
+      await showQueuedMailing(id);
     }
   }, form);
 });
