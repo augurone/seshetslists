@@ -661,6 +661,16 @@ function rowPicker(scope, id, label) {
     name="${scope}-selection" value="${escape(id)}"${selection.has(id) ? ' checked' : ''}><span class="sr-only">Select ${escape(label)}</span></label>`;
 }
 
+function selectedMember() {
+  if (recipientSelection.size !== 1 || !state.list?.can_manage) return null;
+  const [id] = recipientSelection;
+  return state.list.recipients.find(recipient => recipient.id === id);
+}
+
+function selectionActionEnabled(action, selection) {
+  return action === 'promote-member' ? Boolean(selectedMember()) : selection.size > 0;
+}
+
 function selectionControls(scope, actions) {
   const selection = scope === 'recipients' ? recipientSelection : ownerSelection;
   return `<fieldset id="${scope}-selection" class="flex min-w-0 flex-wrap items-center gap-2 border-t border-line px-5 py-2 sm:px-6">
@@ -668,7 +678,7 @@ function selectionControls(scope, actions) {
     <button class="${quiet}" type="button" id="command-select-all--${scope}">Select all</button>
     <button class="${quiet}" type="button" id="command-clear-selection--${scope}">Clear selection</button>
     <output class="${help}">${selection.size} selected</output>
-    ${actions.map(([action, label, classes = secondary]) => `<button class="${classes}" type="button" id="command-${action}" name="selection-action"${selection.size ? '' : ' disabled'}>${label}</button>`).join('')}
+    ${actions.map(([action, label, classes = secondary]) => `<button class="${classes}" type="button" id="command-${action}" name="selection-action"${selectionActionEnabled(action, selection) ? '' : ' disabled'}>${label}</button>`).join('')}
   </fieldset>`;
 }
 
@@ -680,7 +690,9 @@ function syncSelection(scope) {
   const controls = document.getElementById(`${scope}-selection`);
   if (!controls) return;
   controls.querySelector('output').value = `${selection.size} selected`;
-  for (const action of controls.querySelectorAll('button[name="selection-action"]')) action.disabled = !selection.size;
+  for (const button of controls.querySelectorAll('button[name="selection-action"]')) {
+    button.disabled = !selectionActionEnabled(button.id.slice('command-'.length), selection);
+  }
 }
 
 function recipientsView(list, configured) {
@@ -719,7 +731,8 @@ function recipientsView(list, configured) {
     </header>
     ${overflowError ? `<p class="${alertText} px-5 pb-3 sm:px-6" role="alert">${overflowError}</p>` : ''}
     ${entries.length ? selectionControls('recipients', [
-      ...(configured ? [['bulk-invite', 'Send invitations']] : []), ['bulk-remove', 'Remove selected', danger]
+      ...(configured ? [['bulk-invite', 'Send invitations']] : []), ['promote-member', 'Promote to admin'],
+      ['bulk-remove', 'Remove selected', danger]
     ]) + scrollTable(`Recipients of ${escape(list.name)}`, [
       '<span class="sr-only">Select</span>', 'Email address', 'Status', 'Sending', 'Confirmed on', 'Actions'
     ], entries.map(({ email, invite, picker, status, confirmation, controls, activeControl }) => `<tr>
@@ -998,10 +1011,15 @@ function purgeDatabaseDialog() {
   </form>`);
 }
 
-function adminInviteDialog() {
-  openDialog('Invite administrator', `<form class="${formStack}" id="form-invite-admin">
+function adminInviteDialog(member) {
+  const action = member ? 'promote-member' : 'invite-admin';
+  openDialog(member ? 'Promote to admin' : 'Invite administrator', `<form class="${formStack}" id="form-${action}">
     <label class="${field}">Name<input class="${input}" name="name" maxlength="100" autocomplete="off" required autofocus></label>
-    <label class="${field}">Email address<input class="${input}" name="email" type="email" autocomplete="off" required></label>
+    ${member ? `<input type="hidden" name="list_id" value="${escape(state.list.id)}">
+      <input type="hidden" name="recipient_id" value="${escape(member.id)}">
+      <label class="${field}">Email address<input class="${input}" type="email" value="${escape(member.email)}" readonly></label>
+      <p class="${help}">This member will get app administrator access after accepting the invitation.</p>` :
+    `<label class="${field}">Email address<input class="${input}" name="email" type="email" autocomplete="off" required></label>`}
     ${alertLine}<footer class="${actions}">${cancelButton(false)}<button class="${primary}" type="submit">Send invitation</button></footer>
   </form>`);
 }
@@ -1729,6 +1747,10 @@ body.addEventListener('click', event => {
     if (action === 'delete-list') confirmChange('Delete this list?',
       `Delete ${state.list.name}, its memberships, messages, and delivery history?`, 'delete-list', 'Delete list');
     if (action === 'invite-admin') adminInviteDialog();
+    if (action === 'promote-member') {
+      const member = selectedMember();
+      if (member) adminInviteDialog(member);
+    }
     if (action === 'resend-admin') {
       const account = state.ownerData.admins.find(item => item.id === id);
       await api('invite-admin', { data: { name: account.name, email: account.email } });
@@ -1895,6 +1917,14 @@ body.addEventListener('submit', event => {
       await api('invite-admin', { data });
       dialog.close();
       await refreshOwner('admins');
+      say('Administrator invitation sent.');
+    }
+    if (action === 'promote-member') {
+      await api('promote-member', { data });
+      dialog.close();
+      recipientSelection.clear();
+      syncSelection('recipients');
+      body.querySelector('#list-panel')?.focus();
       say('Administrator invitation sent.');
     }
     if (action === 'remove-admin') {
