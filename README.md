@@ -65,12 +65,12 @@ Open [http://localhost:3000](http://localhost:3000) and sign in with your config
 | Runtime | Configuration |
 | --- | --- |
 | `npm run dev` or `vercel dev` | `.env.local` |
-| Hosted Vercel | The project’s **Production** environment variables |
+| Hosted Vercel | The project’s **Production** or **Preview** environment variables |
 | Manual Turso setup, restore, or local `NODE_ENV=production` | `.env.production` when running those commands locally |
 
 Copy the same template if you need a local `.env.production` for manual setup or restore. [Vercel environment variables](https://vercel.com/docs/environment-variables)
 
-| Variable | Local dev | Vercel production |
+| Variable | Local dev | Hosted Vercel |
 | --- | --- | --- |
 | `APP_ORIGIN` | `http://localhost:3000` | Optional override for the app’s public HTTPS origin, with no trailing slash |
 | `PORT` | Optional. Leave blank to use the port in `APP_ORIGIN`. | Vercel handles the listen port |
@@ -130,17 +130,21 @@ For the app owner’s local password, update `ADMIN_PASSWORD` in `.env.local` an
 
 ## Deploy to Vercel with Turso
 
-1. Import the workspace repository into Vercel. Set **Root Directory** to `seshets-lists` and use the **Other** framework preset. The app uses a Node.js function for the API and sends through DreamHost on port 587. [Vercel project configuration](https://vercel.com/docs/builds/configure-a-build#root-directory) · [Vercel SMTP support](https://vercel.com/kb/guide/serverless-functions-and-smtp)
-2. Add the Turso Cloud Marketplace integration to the project and create a database. The integration supplies `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` for Vercel. Use credentials for the same database in GitHub Actions. [Turso Cloud on Vercel](https://vercel.com/marketplace/tursocloud/database)
-3. Set the variables in the [Vercel production column](#what-to-configure) in your project’s **Production** environment.
-4. In GitHub, add `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`, and `VERCEL_TOKEN` as secrets in the `production` environment. The Turso token needs permission to create schema objects. The production workflow runs on product changes pushed to `main` and can also be started from **Actions → Deploy Seshet's Lists to Vercel**. It checks the Turso schema before deploying to Vercel. [Vercel CLI authentication](https://vercel.com/docs/cli/global-options)
+1. Import the Seshet's Lists repository into Vercel. Use the repository root as **Root Directory** and the **Other** framework preset. The app uses a Node.js function for the API and sends through DreamHost on port 587. [Vercel project configuration](https://vercel.com/docs/builds/configure-a-build#root-directory) · [Vercel SMTP support](https://vercel.com/kb/guide/serverless-functions-and-smtp)
+2. Add the Turso Cloud Marketplace integration to the project and create a database. It supplies `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` in Vercel. The Production token must allow schema changes. [Turso Cloud on Vercel](https://vercel.com/marketplace/tursocloud/database)
+3. Set the variables in the [Hosted Vercel column](#what-to-configure) for your **Production** and **Preview** environments.
+4. Enable **System Environment Variables** for automatic app URLs. Deploy the latest commit in Vercel. Both **Production** and **Preview** builds check Turso using the credentials configured for their environment. [Vercel system environment variables](https://vercel.com/docs/environment-variables/system-environment-variables)
 5. Create a list and choose its **From mailbox** and **Reply-to forwarder**. The dashboard offers only configured addresses and the server requires both addresses to be in their respective configuration when saving a list or sending mail. Update the environment variables and redeploy to change the address choices.
 
 6. Invite an address you control, click **Confirm subscription**, send a test message from **Compose**, and reply to it to check DreamHost’s forwarding.
 
-The workflow creates missing tables and indexes in one transaction, including on an empty database. A matching schema requires only a read. If an existing definition differs, the workflow stops before deploy so that object can be explicitly migrated. To run the same check manually, put the Turso credentials in `.env.production` and run `npm run db:setup` from the product directory. Local SQLite applies the schema when the app starts.
+Each Vercel build checks the schema before compiling the app. A matching schema requires only a read. Setup creates missing tables and indexes in one transaction. If an existing definition differs, the build stops so that object can be explicitly migrated. Production and Preview can use separate databases by configuring their Turso variables separately. Local SQLite applies the schema when the app starts.
 
 Open the production domain Vercel assigns or the public URL you set in `APP_ORIGIN`. Recipients need public access to signup, confirmation and unsubscribe links. Vercel’s Standard Protection leaves the production domain accessible while Seshet's Lists handles admin sign-in. [Vercel Deployment Protection](https://vercel.com/docs/deployment-protection#standard-protection)
+
+### Optional GitHub deployment button
+
+To start a production deployment from **Actions → Deploy Seshet's Lists to Vercel**, set `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`, and `VERCEL_TOKEN` in GitHub’s `production` environment. That workflow starts the build in Vercel, where the Turso credentials are configured. [Vercel CLI authentication](https://vercel.com/docs/cli/global-options)
 
 ## People and permissions
 

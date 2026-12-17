@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { createClient } from '@libsql/client';
 import { openTursoClient } from '../lib/db.js';
-import { loadEnvironment } from '../lib/environment.js';
+import { isHostedVercel, loadEnvironment } from '../lib/environment.js';
 
 const schemaObjects = `SELECT name, type, sql FROM sqlite_schema
   WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY rowid`;
@@ -30,7 +30,8 @@ export async function applyMissingSchema(client, schema) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const schema = await readFile(new URL('../lib/schema.sql', import.meta.url), 'utf8');
-  const client = openTursoClient(loadEnvironment('production'));
+  const env = isHostedVercel(process.env) ? process.env : loadEnvironment('production');
+  const client = openTursoClient(env);
   try {
     const created = await applyMissingSchema(client, schema);
     console.log(created.length ? `Created Turso schema objects: ${created.join(', ')}.` : 'Turso schema is up to date.');

@@ -1,9 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "buildCommand": "npm run build",
+  "buildCommand": "npm run build:vercel",
   "outputDirectory": "dist",
-  "git": { "deploymentEnabled": { "main": false } },
   "functions": { "api/mail.js": { "maxDuration": 90 } },
   "rewrites": [
     { "source": "/subscribe", "destination": "/index.html" },
