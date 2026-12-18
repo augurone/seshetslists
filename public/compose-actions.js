@@ -1,4 +1,4 @@
-import { activeImages, draftFor, flushDraftSave, mailingPayload, reuseSavedImage, reviewedUpload, updateDraft } from './compose-drafts.js';
+import { activeImages, draftFor, draftMailingContent, flushDraftSave, mailingPayload, reuseSavedImage, reviewedUpload, updateDraft } from './compose-drafts.js';
 import { api, currentListId, updateState } from './controller-state.js';
 import { missingHandler } from './dom.js';
 import { maxMessageHtmlBytes, messageLink } from './message-limits.js';
@@ -29,11 +29,8 @@ export const createComposeActions = ({
         form.querySelector('[name="imageHref"]').focus();
     };
 
-    const optimizePendingImages = async (form, listId, draft, pending) => {
+    const optimizePendingImages = async (listId, draft, pending) => {
         const { length = 0 } = pending;
-        const review = form.querySelector('button[type="submit"]');
-
-        if (length) form.toggleAttribute('inert', true);
 
         try {
             await pending.reduce(async (previous, file, index) => {
@@ -45,11 +42,7 @@ export const createComposeActions = ({
             queueDraftSave(listId, draft);
             await flushDraftSave();
 
-            if (length) {
-                form.toggleAttribute('inert', false);
-                review.focus({ preventScroll: true });
-                say('');
-            }
+            if (length) say('');
         }
     };
 
@@ -85,17 +78,30 @@ export const createComposeActions = ({
         updateDraft(draft, { subject, html, id: id || crypto.randomUUID() });
 
         const pending = activeImages(draft).filter(file => !reuseSavedImage(file) && !reviewedUpload(file));
+        const review = form.querySelector('button[type="submit"]');
+        let preview;
+        let images;
 
-        await optimizePendingImages(form, listId, draft, pending);
+        form.toggleAttribute('inert', true);
 
-        const list = await api('list', { params: { id: listId } });
-        const { can_manage: manage = false } = list;
+        try {
+            await optimizePendingImages(listId, draft, pending);
+
+            const { html: markup = '', reused = [], uploaded = [] } = draftMailingContent(draft);
+
+            images = [...reused, ...uploaded];
+            preview = await api('review-mailing', {
+                data: { list_id: listId, subject, html: markup, image_count: images.length }
+            });
+        } finally {
+            form.toggleAttribute('inert', false);
+            review.focus({ preventScroll: true });
+        }
+
+        const { list = {}, subject: previewSubject = '', html: previewHtml = '' } = preview;
 
         updateState({ list });
-
-        if (!manage) throw new Error('This mailing list is read-only for your account.');
-
-        reviewDialog(draft);
+        reviewDialog(draft, { subject: previewSubject, html: previewHtml, images });
     };
 
     const send = async ({ form = false } = {}) => {

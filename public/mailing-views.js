@@ -6,11 +6,28 @@ import { activityRoute, alertText, dateTime, dialogFormActions, escape, formStac
 
 export const recipientCountLabel = (count, limit) => count > limit ? `Limit of ${limit} recipients per send` : `${count} selected for this send`;
 
+const reviewMessage = ({ subject = '', html = '', list: { name = '', sender_email: sender = '', reply_to: replyTo = '' } = {} } = {}) => `
+    <article class="min-w-0 overflow-hidden rounded-lg border border-line bg-paper" aria-labelledby="review-message-subject">
+      <header class="grid gap-2 border-b border-line bg-canvas px-4 py-3 sm:px-5">
+        <h3 id="review-message-subject" class="wrap-anywhere text-lg leading-snug font-semibold" tabindex="-1" autofocus>${escape(subject)}</h3>
+        <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm wrap-anywhere">
+          <dt class="font-semibold text-slate">From</dt><dd>${escape(name)} &lt;${escape(sender)}&gt;</dd>
+          <dt class="font-semibold text-slate">Reply-to</dt><dd>${escape(replyTo)}</dd>
+        </dl>
+      </header>
+      <div id="review-message" role="region" aria-label="Email body" tabindex="0"
+        class="${richText} flow-root max-h-[34dvh] overflow-y-auto lg:max-h-[52dvh] px-4 py-3 focus-visible:outline-offset-[-3px] sm:px-5
+        [&_hr]:my-4 [&_hr]:clear-both [&_hr]:border-line">${html}</div>
+    </article>`;
+
 export const reviewMailingForm = ({
-    recipients = [], excluded = new Set(), count = 0, limit = 93, imageCount = 0, bytes = 0, preview = false, subject = ''
-} = {}) => `<form class="${formStack}" id="form-send-mailing">
-    <p class="wrap-anywhere"><strong>${escape(subject)}</strong></p>
-    ${imageCount ? `<p class="${help}">${imageCount} ${imageCount === 1 ? 'inline image' : 'inline images'} · ${imageSize(bytes)} optimized</p>` : ''}
+    recipients = [], excluded = new Set(), count = 0, limit = 93, imageCount = 0, bytes = 0, preview = false, message = {}
+} = {}) => `<form class="${formStack} min-w-0 lg:grid-cols-[minmax(0,1fr)_minmax(15rem,0.52fr)] lg:items-start lg:gap-x-6
+    lg:[&>footer]:col-span-2 lg:[&>[role=alert]]:col-span-2" id="form-send-mailing">
+    <div class="grid min-w-0 gap-2">
+      ${reviewMessage(message)}
+      ${imageCount ? `<p class="${help}">${imageCount} ${imageCount === 1 ? 'inline image' : 'inline images'} · ${imageSize(bytes)} optimized</p>` : ''}
+    </div>
     <fieldset class="grid min-w-0 gap-2" id="send-recipient-selection">
       <legend class="text-sm font-semibold">Recipients for this send</legend>
       ${recipients.length ? `<p class="${help}">Uncheck someone to skip this message.${preview ? ' Mail preview is on.' : ''}</p>
@@ -21,7 +38,7 @@ export const reviewMailingForm = ({
       <p class="${help}" id="send-recipient-count" role="status">${recipientCountLabel(count, limit)}</p>
       <p class="${alertText}" id="send-recipient-error" role="alert">${count > limit ? recipientOverageMessage(count - limit) : ''}</p>
     </fieldset>
-    ${dialogFormActions('Send message', { disabled: !count || count > limit })}
+    ${dialogFormActions('Send message', { autofocus: false, disabled: !count || count > limit })}
   </form>`;
 
 export const mailingDetail = ({ mailing = {}, list = {}, replaceDraft = false } = {}) => {
