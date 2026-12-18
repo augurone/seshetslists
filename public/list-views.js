@@ -2,8 +2,8 @@ import { activityView } from './mail-activity.js';
 import { recipientOverageMessage } from './message-limits.js';
 import { adminOptions } from './owner-views.js';
 import { activeCountLabel, alertLine, alertText, approveAction, approveIcon, danger, date, dateTime, dialogFormActions, emptyText, escape, field, formatButton, formStack,
-    heading, help, input, inviteAction, mailIcon, menuStrip, notice, panel, panelHeader, pill, plus, primary, quiet, removeAction, richText,
-    scrollTable, secondary, sectionTitle, subtitle, tabPanel, trashIcon } from './ui.js';
+    heading, help, input, inviteAction, mailIcon, menuStrip, notice, panel, panelHeader, pill, plus, primary, quiet, recordActions, recordLabel, recordPicker, removeAction, richText,
+    scrollTable, secondary, sectionTitle, selectableRecordTitle, subtitle, tabPanel, trashIcon } from './ui.js';
 
 const rowPicker = (selection, id, label) => {
     return `<label class="inline-flex size-8 items-center justify-center"><input class="size-4 accent-ruby" type="checkbox"
@@ -30,7 +30,7 @@ const recipientsView = ({ recipients = [], name = '', roster_full: full = false 
         const pending = status === 'pending';
         const inviteLabel = sent ? 'Resend invite' : 'Send invite';
         const invite = pending ? `<small class="mt-1 block text-xs font-normal text-slate">${sent ? `Invited ${date(sent)}` : 'Invitation not sent'}</small>` : '';
-        const controls = `<div class="flex items-center gap-1">
+        const controls = `<div class="flex flex-wrap items-center gap-1 lg:flex-nowrap">
       ${pending ? `<button class="${inviteAction}" type="button" id="command-reinvite--${id}" title="${inviteLabel}"
         aria-label="${inviteLabel} to ${email}"${configured ? '' : ' disabled'}>${mailIcon}</button>` : ''}
       ${pending && owner ? `<button class="${approveAction}" type="button" id="command-approve-membership--${id}" title="Approve membership"
@@ -61,12 +61,15 @@ const recipientsView = ({ recipients = [], name = '', roster_full: full = false 
     ${overflowError ? `<p class="${alertText} px-5 pb-3 sm:px-6" role="alert">${overflowError}</p>` : ''}
     ${entries.length ? toolbar + scrollTable(`Recipients of ${escape(name)}`, [
         '<span class="sr-only">Select</span>', 'Email address', 'Status', 'Sending', 'Confirmed on', 'Actions'
-    ], entries.map(({ email = '', invite = '', picker = '', status = '', confirmation = '', controls = '', activeControl = '' } = {}) => `<tr>
-      <td>${picker}</td>
-      <th scope="row" class="wrap-anywhere font-semibold">${email}${invite}</th>
-      <td>${status}</td><td>${activeControl}</td><td class="text-slate">${confirmation || '—'}</td>
-      <td>${controls}</td>
-    </tr>`).join(''), 'min-w-[43rem]') : `<p class="${emptyText}">Add a recipient to send them a confirmation invitation.</p>`}
+    ], entries.map(({ email = '', invite = '', picker = '', status = '', confirmation = '', controls = '', activeControl = '' } = {}) => `<tr role="row">
+      <td class="${recordPicker}" role="cell">${picker}</td>
+      <th scope="row" role="rowheader" class="${selectableRecordTitle} wrap-anywhere font-semibold">${email}${invite}</th>
+      <td role="cell">${status}</td>
+      <td role="cell">${recordLabel('Sending')}${activeControl}</td>
+      <td role="cell" class="max-lg:col-span-full text-slate${confirmation ? '' : ' max-lg:sr-only'}">
+        ${confirmation ? recordLabel('Confirmed on') + confirmation : '—'}</td>
+      <td class="${recordActions}" role="cell">${controls}</td>
+    </tr>`).join(''), 'lg:min-w-[43rem]') : `<p class="${emptyText}">Add a recipient to send them a confirmation invitation.</p>`}
   </section>`;
 };
 
@@ -128,11 +131,13 @@ const listPanel = (view, list, options) => {
 };
 
 const readOnlyRoster = ({ recipients = [] } = {}) => {
-    const rows = recipients.map(({ email = '', active = false, status = '', confirmed_at: confirmedAt = 0 } = {}) => `<tr>
-    <th scope="row" class="wrap-anywhere font-semibold">${escape(email)}</th>
-    <td>${pill(status)}</td>
-    <td class="text-slate">${active ? 'Active' : 'Off'}</td>
-    <td class="text-slate">${dateTime(confirmedAt)}</td></tr>`).join('');
+    const rows = recipients.map(({ email = '', active = false, status = '', confirmed_at: confirmedAt = 0 } = {}) => `<tr role="row">
+    <th scope="row" role="rowheader" class="wrap-anywhere font-semibold">${escape(email)}</th>
+    <td role="cell">${pill(status)}</td>
+    <td class="text-slate" role="cell">${recordLabel('Sending')}${active ? 'Active' : 'Off'}</td>
+    <td class="max-lg:col-span-full text-slate${confirmedAt ? '' : ' max-lg:sr-only'}" role="cell">
+      ${confirmedAt ? recordLabel('Confirmed on') + dateTime(confirmedAt) : '—'}</td>
+  </tr>`).join('');
 
     return `<section class="${panel} mt-5" aria-labelledby="read-only-roster-title">
     <hgroup class="px-5 py-5 sm:px-6"><h2 id="read-only-roster-title" class="${sectionTitle}">Recipients</h2>
