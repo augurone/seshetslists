@@ -12,7 +12,7 @@ import { pollDelivery } from './mail-activity.js';
 import { mailingDetail, recipientCountLabel, reviewMailingForm } from './mailing-views.js';
 import { maxMessageImages, messageLink, recipientOverageMessage } from './message-limits.js';
 import { addressesView, adminOptions, ownerAdminTable, ownerPages, ownerView } from './owner-views.js';
-import { loadSentImages, releaseSentImages } from './sent-images.js';
+import { createMessageImagePreviews } from './sent-images.js';
 import {
     actions, activityRoute, alertLine, danger, dashboardLayout, dialogFormActions, escape, field, formStack, heading, help, input,
     listRoute, primary, quiet, secondary, sectionTitle, subtitle, textLink
@@ -22,6 +22,8 @@ const { body = false } = document;
 const skipLink = document.getElementById('skip-link');
 const dialog = document.querySelector('#dialog');
 const toast = document.querySelector('#toast');
+const sentImages = createMessageImagePreviews();
+const reviewImages = createMessageImagePreviews();
 const { action: publicAction = '', token = '', signupListId = '' } = route;
 let recipientSelection = new Set();
 let ownerSelection = new Set();
@@ -112,7 +114,7 @@ const clearMessagePreviews = () => {
     if (messageEditor) messageEditor.destroy();
 
     messageEditor = false;
-    releaseSentImages();
+    sentImages.release();
 };
 
 const publicCard = (title, content, moveFocus = false) => {
@@ -394,6 +396,7 @@ const releaseQrImage = () => {
 
 const openDialog = (title, content, opener = document.activeElement) => {
     releaseQrImage();
+    reviewImages.release();
     dialogOpener = opener;
     replaceMarkup(dialog, `<h2 id="dialog-title" class="${sectionTitle} mb-5">${title}</h2>${content}`);
     dialog.showModal();
@@ -592,6 +595,7 @@ dialog.addEventListener('close', () => {
     if (dialog.open) return;
 
     releaseQrImage();
+    reviewImages.release();
 
     const opener = dialogOpener;
 
@@ -638,18 +642,30 @@ const reviewedImageSize = (file) => {
     return preparedSize;
 };
 
-const reviewDialog = (draft) => {
+const loadImage = ({ file = false, id = '' } = {}) => file || apiFile('mailing-attachment', { params: { id } });
+const loadDraftImage = (file) => {
+    const prepared = reviewedUpload(file);
+
+    if (!prepared) return loadImage(file);
+
+    const { file: blob = false } = prepared;
+
+    return blob || loadImage(file);
+};
+
+const reviewDialog = ({ excludedRecipientIds = [] } = {}, { subject = '', html = '', images = [] } = {}) => {
     const { list = {}, overview: { preview_mail: preview = false } = {} } = state;
     const { active_recipient_limit: limit = 93 } = list;
-    const { excludedRecipientIds = [], subject = '' } = draft;
     const recipients = eligibleRecipients(list);
     const excluded = new Set(excludedRecipientIds);
     const active = recipients.filter(({ id = '' } = {}) => !excluded.has(id));
-    const images = activeImages(draft);
-    const { length: imageCount = 0 } = images;
     const bytes = images.reduce((total, file) => total + reviewedImageSize(file), 0);
+    const files = images.map((file, position) => ({ ...file, position }));
 
-    openDialog('Send this message?', reviewMailingForm({ recipients, excluded, count: active.length, limit, imageCount, bytes, preview, subject }));
+    openDialog('Review &amp; send', reviewMailingForm({
+        recipients, excluded, count: active.length, limit, imageCount: images.length, bytes, preview, message: { list, subject, html }
+    }));
+    void reviewImages.load(dialog.querySelector('#review-message'), files, loadDraftImage);
 };
 
 const mailingDetailView = (mailing) => {
@@ -660,8 +676,6 @@ const mailingDetailView = (mailing) => {
 
     return mailingDetail({ mailing, list, replaceDraft });
 };
-
-const loadImage = ({ file = false, id = '' } = {}) => file || apiFile('mailing-attachment', { params: { id } });
 
 const announceFailure = (alert, message) => {
     const { open = false } = dialog;
@@ -779,15 +793,7 @@ const mountComposer = (listId) => {
 
             return latest.find(file => imageKey(file) === key);
         },
-        loadImage: (file) => {
-            const uploaded = reviewedUpload(file);
-
-            if (!uploaded) return loadImage(file);
-
-            const { file: blob = false } = uploaded;
-
-            return blob || loadImage(file);
-        },
+        loadImage: loadDraftImage,
         openSettings: (key, anchor, y, focus) => {
             const { busy = false } = state;
 
@@ -849,7 +855,7 @@ const dashboard = () => {
     if (section !== 'list') return;
 
     if (mailingId) {
-        void loadSentImages(body, attachments, loadImage);
+        void sentImages.load(body.querySelector('#sent-message'), attachments, loadImage);
 
         return;
     }

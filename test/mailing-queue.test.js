@@ -556,6 +556,45 @@ test('Plain-text mailings render escaped HTML when the worker sends and resumes 
     });
 });
 
+test('Review renders the same formatted message as send and does not queue delivery', async (t) => {
+    let published = false;
+    const { post = false, message = {}, database = {} } = await fixture(t, 1, {
+        enqueueMailing() { published = true; }
+    });
+    const { id = '' } = message;
+    const input = { ...message, subject: '  Studio hours  ',
+        html: '<h2>Saturday</h2><p>Read <a href="https://example.test/hours">the schedule</a>.</p><p><img data-image="0" alt="Studio"></p>' };
+    const reviewInput = { ...input, image_count: 1 };
+
+    assertStatus(await post('review-mailing', reviewInput, { bearer: '' }), 401);
+
+    const review = await post('review-mailing', reviewInput);
+    assertStatus(review, 200);
+    const { subject = '', html = '' } = await review.json();
+
+    assert.equal(subject, 'Studio hours');
+    assert.match(html, /<h2>Saturday<\/h2>/);
+    assert.match(html, /<img data-image="0"[^>]+alt="Studio"/);
+    assert.match(html, /unsubscribe from Updates, or <u>click here<\/u>/);
+    assert.equal(published, false);
+    assert.equal((await database.query('SELECT id FROM mailings WHERE id = ?1', [id])).rows.length, 0);
+
+    const image = sharp({ create: { width: 2, height: 2, channels: 3, background: '#ffffff' } });
+    const png = image.png();
+    const bytes = await png.toBuffer();
+    const data = new FormData();
+
+    data.append('message', JSON.stringify(input));
+    data.append('images', new File([bytes], 'studio.png', { type: 'image/png' }));
+
+    assertStatus(await post('create-mailing', data), 202);
+    const { rows: [{ html: saved = '' } = {}] = [] } = await database.query('SELECT html FROM mailing_html WHERE mailing_id = ?1', [id]);
+
+    assert.ok(saved);
+    assert.ok(html.startsWith(saved));
+    assert.equal(published, true);
+});
+
 test('A multipart upload can omit image formats but an explicit empty selection is rejected', async (t) => {
     const { post = false, message = {}, database = {} } = await fixture(t, 1, { enqueueMailing() {} });
     const { id = '' } = message;

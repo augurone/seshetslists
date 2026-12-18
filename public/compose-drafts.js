@@ -197,15 +197,20 @@ const renumberInlineImages = (html, positions) => {
     return innerHTML;
 };
 
-export const mailingPayload = (draft, { listId = '', recipientIds = [] } = {}) => {
-    const data = new FormData();
-    const { id = '', subject = '', html = '' } = draft;
+export const draftMailingContent = ({ html = '', ...draft } = {}) => {
     const images = activeImages(draft);
     const reused = images.filter(reuseSavedImage);
     const uploaded = images.filter(file => !reuseSavedImage(file));
     const ordered = [...reused, ...uploaded];
     const positions = new Map(ordered.map((file, index) => [imageKey(file), String(index)]));
-    const markup = renumberInlineImages(html, positions);
+
+    return { html: renumberInlineImages(html, positions), reused, uploaded };
+};
+
+export const mailingPayload = (draft, { listId = '', recipientIds = [] } = {}) => {
+    const data = new FormData();
+    const { id = '', subject = '' } = draft;
+    const { html: markup = '', reused = [], uploaded = [] } = draftMailingContent(draft);
     const proofs = uploaded.map((file) => {
         const prepared = reviewedUpload(file);
 

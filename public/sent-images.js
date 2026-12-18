@@ -4,15 +4,6 @@ import { imageContentClasses, imageDisplayWidth, imageSettings } from './image-d
 import { messageLink } from './message-limits.js';
 import { legacyMarkup } from './ui.js';
 
-let previewUrls = [];
-
-export const releaseSentImages = () => {
-    const released = previewUrls;
-
-    previewUrls = [];
-    released.forEach(url => URL.revokeObjectURL(url));
-};
-
 const readImageSettings = ({ dataset: { align = '', dimension = '', size = 0, wrap = 'true', href = '' } = {} } = {}) => ({
     ...imageSettings({ alignment: align, dimension, size, wrap: wrap === 'true' }), href: messageLink(href)
 });
@@ -58,7 +49,7 @@ const wrapSentImage = (image, url) => {
 
 const hasConnection = ({ isConnected = false } = {}) => isConnected;
 
-const displayAttachment = async (load, nodes, { name = '', ...file } = {}) => {
+const displayAttachment = async (load, nodes, previewUrl, { name = '', ...file } = {}) => {
     if (typeof load !== 'function' || !nodes.length) return;
 
     try {
@@ -67,10 +58,9 @@ const displayAttachment = async (load, nodes, { name = '', ...file } = {}) => {
 
         if (!connected.length) return;
 
-        const url = URL.createObjectURL(blob);
+        const url = previewUrl(blob);
 
-        previewUrls = [...previewUrls, url];
-        connected.forEach(image => wrapSentImage(image, url));
+        if (url) connected.forEach(image => wrapSentImage(image, url));
     } catch {
         nodes.forEach((image) => {
             const { alt = '' } = image;
@@ -80,16 +70,42 @@ const displayAttachment = async (load, nodes, { name = '', ...file } = {}) => {
     }
 };
 
-export const loadSentImages = async (root, files = [], load) => {
-    const images = Array.from(root.querySelectorAll('#sent-message img[data-image]'));
-    const byPosition = Map.groupBy(images, ({ dataset: { image = '' } = {} } = {}) => image);
+export const createMessageImagePreviews = () => {
+    let urls = [];
+    let generation = 0;
 
-    await Promise.all(files.map((file) => {
-        const { position = -1 } = file;
-        const nodes = byPosition.get(String(position)) ?? [];
+    const release = () => {
+        const released = urls;
 
-        return displayAttachment(load, nodes, file);
-    }));
+        generation += 1;
+        urls = [];
+        released.forEach(url => URL.revokeObjectURL(url));
+    };
+
+    const load = async (container, files = [], loadBlob) => {
+        if (!container) return;
+
+        const images = Array.from(container.querySelectorAll('img[data-image]'));
+        const current = generation;
+        const previewUrl = (blob) => {
+            if (generation !== current) return '';
+
+            const url = URL.createObjectURL(blob);
+
+            urls = [...urls, url];
+
+            return url;
+        };
+
+        await Promise.all(files.map((file) => {
+            const { position = -1 } = file;
+            const nodes = images.filter(({ dataset: { image = '' } = {} } = {}) => image === String(position));
+
+            return displayAttachment(loadBlob, nodes, previewUrl, file);
+        }));
+    };
+
+    return { load, release };
 };
 
 const unplacedImage = (images, { id = '' } = {}) => {

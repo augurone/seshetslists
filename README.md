@@ -120,7 +120,7 @@ If you already have `DREAMHOST_SENDERS` and `DREAMHOST_REPLY_FORWARDERS`, copy t
 
 1. Write a message in **Compose**. Drafts are saved in the current browser per account and list. Sending clears the draft.
 2. Insert up to four images with **Insert image**, by pasting, or by dropping a file inside the editor. Images start left-aligned with text wrapped. Click an image to set alignment, wrapping, size, alt text, or a link. **Save image** optimizes it to a JPG or PNG of 512 KiB or less. **Review & send** prepares any remaining images.
-3. Use **Review & send** to preview the message and uncheck anyone you want to skip for this send. Each selected, confirmed recipient gets a separate HTML and plain-text copy. The visible From and To use the list mailbox. Replies go to the list’s Reply-to address. Once the mailing is queued, you can close the tab.
+3. Use **Review & send** to see the formatted message with its inline images, sending address, and Reply-to address. Uncheck anyone you want to skip for this send. Each selected, confirmed recipient gets a separate HTML and plain-text copy. The visible From and To use the list mailbox. Replies go to the list’s Reply-to address. Once the mailing is queued, you can close the tab.
 4. Open the subject in **Activity** to check delivery by recipient, view the original message, or download its images. **Resume sending** queues waiting deliveries if the worker stops. **Create new message from this** reuses the content as a draft. Check the report before resending after an uncertain delivery.
 
 Seshet's Lists budgets up to 93 SMTP attempts per mailbox per rolling hour, including invitations. Your provider’s own quota applies across apps that share the mailbox. Check the sender inbox for bounce notices.
