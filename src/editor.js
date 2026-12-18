@@ -1,4 +1,6 @@
 import { Editor } from '@tiptap/core';
+import { AllSelection, Selection, TextSelection } from '@tiptap/pm/state';
+import { canSplit } from '@tiptap/pm/transform';
 import StarterKit from '@tiptap/starter-kit';
 
 import { createElement, setControlValue } from '../public/dom.js';
@@ -109,14 +111,74 @@ const imageSelected = (editor, onSelectImage) => {
 
 const formatName = ({ value = '' } = {}) => value;
 
+const trimBlockSelection = (tr) => {
+    const { doc = false, selection: { $from = {}, $to = {}, anchor = 0, empty = false, from = 0, to = 0 } = {} } = tr;
+
+    if (empty) return;
+
+    const { nodeAfter = false } = $from;
+    const { nodeBefore = false, parentOffset = 0 } = $to;
+    const { type: { name: nextType = '' } = {} } = nodeAfter ?? {};
+    const { type: { name: previousType = '' } = {} } = nodeBefore ?? {};
+    const next = from === $from.end() ? Selection.findFrom(doc.resolve($from.after()), 1, true) ?? {} : {};
+    const previous = parentOffset ? {} : Selection.findFrom(doc.resolve($to.before()), -1, true) ?? {};
+    const { from: nextStart = from } = next;
+    const { from: previousEnd = to } = previous;
+    const start = nextType === 'hardBreak' ? from + 1 : nextStart;
+    const end = Math.max(start, previousType === 'hardBreak' ? to - 1 : previousEnd);
+
+    if (start === from && end === to) return;
+
+    const reverse = anchor !== from;
+
+    tr.setSelection(TextSelection.create(doc, reverse ? end : start, reverse ? start : end));
+};
+
+const splitFormatLines = (tr, list) => {
+    const { selection = false } = tr;
+    const text = selection instanceof TextSelection;
+
+    if (!text && !(list && selection instanceof AllSelection)) return true;
+
+    if (text) trimBlockSelection(tr);
+
+    const { doc = false, selection: { $from = {}, $to = {}, from = 0, to = 0 } = {} } = tr;
+    const breaks = [];
+
+    doc.nodesBetween($from.start(), $to.end(), ({ type: { name = '' } = {} } = {}, position) => {
+        // eslint-disable-next-line resilient/prefer-safe-transformations -- The document walk collects breaks in order.
+        if (name === 'hardBreak') breaks.push(position);
+
+        return name !== 'listItem';
+    });
+
+    const before = breaks.findLast(position => position < from);
+    const after = breaks.find(position => position >= to);
+    const selected = list ? breaks.filter(position => position >= from && position < to) : [];
+
+    // Split from the end so each position still points to the original break.
+    [before, ...selected, after].filter(Number.isInteger).toReversed().forEach((position) => {
+        const { doc: current = false } = tr;
+
+        // eslint-disable-next-line resilient/prefer-safe-transformations -- The toolbar command applies its edits in one editor transaction.
+        if (canSplit(current, position + 1)) tr.split(position + 1).delete(position, position + 1);
+    });
+
+    return true;
+};
+
 const wireFormatControls = (editor, buttons = []) => {
     buttons.forEach((button) => {
         const [, method = '', ...options] = commands.get(formatName(button)) ?? [];
 
         if (!method) return;
 
+        button.addEventListener('mousedown', event => event.preventDefault());
         button.addEventListener('click', () => {
             const edit = editor.chain().focus();
+            const list = method === 'toggleBulletList' || method === 'toggleOrderedList';
+
+            if (list || method === 'toggleHeading') edit.command(({ tr = {} } = {}) => splitFormatLines(tr, list));
 
             edit[method](...options).run();
         });
