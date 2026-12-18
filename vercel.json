@@ -4,7 +4,9 @@
   "buildCommand": "npm run build:vercel",
   "outputDirectory": "dist",
   "env": { "NODE_OPTIONS": "--experimental-require-module" },
+  "crons": [{ "path": "/api/bounce-check", "schedule": "0 15 * * *" }],
   "functions": {
+    "api/bounce-check.js": { "maxDuration": 90 },
     "api/mail.js": { "maxDuration": 90 },
     "api/mailing-worker.js": {
       "maxDuration": 90,

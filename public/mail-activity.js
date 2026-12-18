@@ -1,9 +1,9 @@
-import { apiGet } from './controller-state.js';
+import { apiGet, state } from './controller-state.js';
 import { replaceNode, missingHandler } from './dom.js';
 import { mailingPath, mailingsPath } from './requests.js';
+import { bounceLink, deliveryTable, receiptSearchLink } from './smtp-receipts.js';
 import {
-    activityRoute, dateTime, emptyText, escape, help, notice, panel, panelHeader, pill, recordActions, recordLabel, scrollTable, secondary, sectionTitle, tableBody,
-    tableHead, tabPanel, textLink
+    activityRoute, dateTime, emptyText, escape, help, notice, panel, panelHeader, recordActions, recordLabel, scrollTable, secondary, sectionTitle, tabPanel, textLink
 } from './ui.js';
 
 export const loadArchivePage = (listId, cursor = '') => apiGet(mailingsPath(listId), cursor ? { cursor } : {});
@@ -76,25 +76,23 @@ export const activityView = ({ id = '', name = '', mailings = [], next_cursor: c
 
 export const deliveryReport = (mailing = {}) => {
     const { id = '', total = 0, deliveries = [] } = mailing;
+    const { user: { role = '' } = {} } = state;
+    const owner = role === 'owner';
     const counts = outcomes(mailing);
     const message = reportNotice(mailing);
-    const rows = deliveries.map(({ email = 'Removed recipient', status = '' } = {}) => `<tr>
-        <th scope="row" class="wrap-anywhere font-normal">${escape(email ?? 'Removed recipient')}</th><td>${pill(status)}</td></tr>`);
 
     return `<section id="delivery-report" class="${panel} mt-5" aria-labelledby="delivery-report-title">
     <header class="${panelHeader}">
       <hgroup><h2 id="delivery-report-title" tabindex="-1" class="${sectionTitle}">Delivery report</h2><p class="${help} mt-1">${total} ${total === 1 ? 'recipient' : 'recipients'}</p></hgroup>
-      ${canResume(mailing) ? `<button class="${secondary}" type="button" id="command-resume--${escape(id)}">Resume sending</button>` : ''}
+      <div class="flex flex-wrap gap-3">${owner ? receiptSearchLink + bounceLink : ''}
+        ${canResume(mailing) ? `<button class="${secondary}" type="button" id="command-resume--${escape(id)}">Resume sending</button>` : ''}
+      </div>
     </header>
     <dl class="grid grid-cols-2 gap-x-5 gap-y-3 px-5 pb-4 sm:grid-cols-5 sm:px-6">
       ${counts.map(([name = '', count = 0] = []) => `<div><dt class="text-xs font-semibold text-slate">${name}</dt><dd class="font-display text-2xl tabular-nums">${count}</dd></div>`).join('')}
     </dl>
     ${message ? `<p class="${notice} mx-5 mt-0 mb-4 sm:mx-6">${escape(message)}</p>` : ''}
-    <table class="w-full border-t border-line">
-      <caption class="sr-only">Delivery outcomes by recipient</caption>
-      <thead class="${tableHead}"><tr><th scope="col">Recipient</th><th scope="col">Status</th></tr></thead>
-      <tbody class="${tableBody}">${rows.join('')}</tbody>
-    </table>
+    ${deliveryTable(deliveries, owner)}
   </section>`;
 };
 

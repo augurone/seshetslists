@@ -14,7 +14,7 @@ Send JSON with `Content-Type: application/json` unless the route accepts a file 
 | `GET /api/v1/admin-account` | Check an account invitation or reset link using the `token` query parameter. |
 | `POST /api/v1/admin-account` | Redeem the link with `token` and `password`. |
 | `POST /api/v1/admin-account/password-reset` | Request a password reset email using `email`. |
-| `GET /api/v1/admins` and `POST /api/v1/admins` | List administrators or invite an administrator with `name` and `email`. |
+| `GET /api/v1/admins` and `POST /api/v1/admins` | Owners can list administrators or invite one with `name` and `email`. Pending accounts with an invitation job include `invitation` with the current status, retry time and available SMTP receipt details. Password reset jobs are excluded. |
 | `DELETE /api/v1/admins/{admin_id}` | Remove an administrator. Only the primary owner can remove a co-owner. |
 | `PUT /api/v1/admins/co-owner` | Assign the co-owner using `admin_id`, or pass an empty value to clear the assignment. Requires the primary owner. |
 
@@ -28,12 +28,16 @@ Send JSON with `Content-Type: application/json` unless the route accepts a file 
 | `POST /api/v1/lists/bulk` and `POST /api/v1/lists/{list_id}/duplicate` | Apply bulk list changes or duplicate a list’s settings. |
 | `GET /api/v1/lists/{list_id}/admins` and `PUT /api/v1/lists/{list_id}/admins` | Read or update list-admin assignments. Changes to the primary list admin require an app owner. |
 | `GET /api/v1/lists/{list_id}/signup-qr` | Download a PNG QR code for a list’s public signup link. |
-| `GET /api/v1/lists/{list_id}/memberships` and `POST /api/v1/lists/{list_id}/memberships` | Read the roster or invite a recipient using `email`. |
+| `GET /api/v1/lists/{list_id}/memberships` and `POST /api/v1/lists/{list_id}/memberships` | Read the roster or invite a recipient using `email`. Owners can instead pass `email_id` from the recipient directory. Each list requires its own confirmation. |
 | `POST /api/v1/lists/{list_id}/memberships/import` and `POST /api/v1/lists/{list_id}/memberships/bulk-remove` | Import memberships or remove several memberships. |
 | `PATCH /api/v1/lists/{list_id}/memberships/{membership_id}` and `DELETE /api/v1/lists/{list_id}/memberships/{membership_id}` | Update a membership’s `active` flag or remove that membership. |
 | `POST /api/v1/lists/{list_id}/memberships/{membership_id}/approve` | Confirm a pending membership as an app owner. |
 | `POST /api/v1/lists/{list_id}/memberships/{membership_id}/admin-invitation` and `POST /api/v1/lists/{list_id}/memberships/{membership_id}/admin-invitation/resend` | Invite a recipient to help administer the list or resend the invitation. |
-| `GET /api/v1/recipients` | Read the recipient directory as an app owner. |
+| `GET /api/v1/recipients` | Read the recipient directory as an app owner. Each address has one `id`, with `confirmed_lists` and `pending_lists` shown separately. |
+| `GET /api/v1/registration-mail` | Owners and co-owners can read signup and invitation outcomes, newest first. Returns up to 100 `events`, `offset` and `more`. Pass `offset=100` for the second page. |
+| `GET /api/v1/smtp-receipts?message_id={id}` | Owners and co-owners can look up the original email’s exact Message-ID across all mail types. |
+| `GET /api/v1/bounces?offset=0` | Read mailbox status and up to 100 delivery notices as an owner or co-owner. This does not contact IMAP. |
+| `POST /api/v1/bounces/check` | Run an owner-authorized check of all sending mailboxes and return counts and the first page of results. No parameters are needed. |
 | `POST /api/v1/recipients/purge` and `POST /api/v1/recipients/{recipient_id}/admin-invitation` | Remove addresses across lists or invite a recipient as an administrator. Both require an app owner. |
 
 Set `roster_private` to `true` on list creation or update to hide the roster from administrators who do not manage the list. List details return an empty `recipients` array to those callers, and the memberships endpoint returns `403`. Send `false` to restore access for other administrators. Omitting the field on update preserves the setting.
@@ -49,7 +53,35 @@ Set `roster_private` to `true` on list creation or update to hide the roster fro
 | `GET /api/v1/confirm` and `POST /api/v1/confirm` | Check or redeem a confirmation link. Pass `token` in the GET query or the POST body. |
 | `GET /api/v1/unsubscribe` and `POST /api/v1/unsubscribe` | Check a link or unsubscribe. Pass `token` in the GET query or POST body. POST accepts `scope` set to `list` (the default) or `all`. |
 
-Public signup and emailed links continue to use `/subscribe?list={list_id}`, `/confirm/{token}`, and `/unsubscribe?token={token}`. Invitation and password reset emails open `/?action=admin-account&token={token}`.
+Public signup and emailed links continue to use `/subscribe?list={list_id}`, `/confirm/{token}`, and `/unsubscribe?token={token}`. Administrator invitations and password reset emails open `/?action=admin-account&token={token}`.
+
+A membership invitation returns HTTP 201 with `id`, `status: "pending"` and `delivery: "queued"`. The same directory `email_id` can have independent memberships in many lists. Each has its own link, cooldown and delivery state. Managers can read `invite_delivery` on the roster. A manual request within five minutes or during an active send for the same membership returns HTTP 429 with `invitation_cooldown`. A queue outage returns HTTP 503 for authenticated invitations. Public signup keeps its generic acknowledgement even during a queue outage to avoid exposing membership. Owners can see the failed request in the registration report. Import creates pending memberships without requesting delivery.
+
+When the roster is full, `POST /api/v1/subscribe` returns HTTP 409 for every valid address. Managers and signed-in recipients can still request another invitation for an existing pending membership, subject to the usual cooldown.
+
+The owner report sorts by `attempted_at` descending, breaking ties by log ID descending. It distinguishes `queued`, `sending`, `retry_scheduled`, `deferred`, `accepted`, `failed`, `cancelled`, `unknown`, `skipped` and `preview`. A scheduled retry includes `retry_at` in Unix seconds. When the retry starts it gets its own row with `retry: true`. The original row retains the first SMTP response. The `smtp_response` field contains reply codes and a recognized queue reference where available. A `message_id` can help trace a message. SMTP acceptance confirms handoff to the sending server. A removed membership loses its address in the report.
+
+All outbound mail uses the same queue, rolling mailbox budget, SMTP classifier and worker. API handlers pass requests to the corresponding services. Each workflow checks eligibility and builds its message. Queue messages contain opaque identifiers and the job kind, never addresses, bodies or tokens. The worker rechecks a blocked sending slot once after 60 minutes. A quota wait before SMTP submission has no Message-ID and leaves the recipient’s SMTP retry available. A temporary SMTP refusal gets one retry after 60 minutes. Permanent and uncertain results require review. A new invitation, confirmation, removal or unsubscribe supersedes pending work only for the affected membership.
+
+Administrator invitations also return `delivery: "queued"`. Password reset requests keep their generic response. Account links are generated at submission to the transport, so the one-hour reset and two-day invitation lifetimes start afresh on a definitive retry. Password recovery logging records the request and subsequent worker outcomes separately.
+
+### SMTP receipt lookup
+
+Use `GET /api/v1/smtp-receipts?message_id=%3Cid%40example.org%3E` to look up `<id@example.org>`. URL-encode the value, including any plus signs. The API also accepts a bare ID or a complete `Message-ID: <id@example.org>` header. Each SMTP attempt, including a retry, receives a distinct ID before submission. Use the ID from the original message returned with the bounce. A queue job ID or the bounce notification’s own Message-ID identifies something else.
+
+The response contains up to 100 matching `events` newest first, `offset` (default 0) and `more`. Increase `offset` by 100 for the next page. A successful lookup with no matches returns an empty array. Each event identifies the `kind` (`registration`, `announcement`, `admin_invitation` or `password_reset`) and includes `attempted_at` in Unix seconds, `sender_email`, `email`, `retry`, `status`, `detail`, `smtp_response` and `message_id`. List details, registration source and resend flag, and announcement subject and mailing ID provide context where applicable. Removing a membership hides its address. The API omits message bodies, one-time links and raw server replies.
+
+Responses use `Cache-Control: no-store`. Missing or malformed IDs and invalid offsets return `400`. Unauthenticated callers receive `401` and signed-in non-owners receive `403`.
+
+### Incoming delivery notices
+
+Both owner endpoints return `enabled`, `automatic`, `reason`, `mailboxes`, `events`, `offset` and `more`. Each mailbox includes `sender_email`, `last_checked_at` in Unix seconds, `busy`, `more` and a safe `error`. POST adds `checked`, `added`, `failed` and `busy` counts. Inspect individual mailboxes for partial failures. A disabled check returns `409`. Anonymous requests return `401`, and accounts without owner permissions receive `403`.
+
+Checks read standard single-recipient delivery notifications from the configured IMAP folder. A unique original Message-ID in the same sending mailbox ties a notice to one registration, announcement, administrator invitation or password reset attempt. Malformed, duplicate or conflicting recipient fields prevent a match. The service uses live records for recipient details and retains unmatched notices for review. An exact replay of a notice is ignored. Each mailbox has its own lease and position. The service advances the position in the same transaction as the notice inserts.
+
+The registration log, SMTP lookup and owner delivery attempts include an optional `bounce` object with `received_at`, `action` (`failed`, `delayed` or `delivered`), `status_code` and a safe `diagnostic`. A final result takes precedence over a delay. The original SMTP status, queued work and memberships stay unchanged. The Bounces report retains the timeline, including `matched`, the original `message_id` when available, sender and associated send details.
+
+Vercel calls `GET /api/bounce-check` daily in Production using its `CRON_SECRET` bearer token. This endpoint invokes the same service as the owner action and returns counts only. Missing or invalid credentials return `401`. A partial mailbox failure returns `502`, and an unavailable check returns `503`.
 
 ## Mailings
 
@@ -61,7 +93,7 @@ Public signup and emailed links continue to use `/subscribe?list={list_id}`, `/c
 | `POST /api/v1/lists/{list_id}/mailings/{mailing_id}/resume` | Requeue a saved mailing as a list manager. |
 | `GET /api/v1/lists/{list_id}/mailings` | List archive summaries and delivery totals, newest first. Pass the returned `next_cursor` as `cursor` to fetch the next page. |
 | `GET /api/v1/lists/{list_id}/mailings/{mailing_id}` | Read the saved message, assets, and delivery totals. Pass `rendered=1` for saved HTML and plain text or `summary=1` for status only. |
-| `GET /api/v1/lists/{list_id}/mailings/{mailing_id}/deliveries` | Read recipient-level delivery details as a list manager. |
+| `GET /api/v1/lists/{list_id}/mailings/{mailing_id}/deliveries` | Read recipient-level delivery details as a list manager. Owners and co-owners also receive an `attempts` array on deliveries with receipt history, newest first. |
 | `GET /api/v1/lists/{list_id}/mailings/{mailing_id}/attachments/{attachment_id}` | Download an attachment from the specified mailing. |
 
 ### Content and images

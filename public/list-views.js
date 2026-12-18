@@ -2,7 +2,7 @@ import { activityView } from './mail-activity.js';
 import { recipientOverageMessage } from './message-limits.js';
 import { adminOptions } from './owner-views.js';
 import { activeCountLabel, alertLine, alertText, approveAction, approveIcon, danger, date, dateTime, dialogFormActions, emptyText, escape, field, formatButton, formStack,
-    heading, help, input, inviteAction, mailIcon, menuStrip, notice, panel, panelHeader, pill, plus, primary, quiet, recordActions, recordLabel, recordPicker, removeAction, richText,
+    heading, help, input, inviteAction, listRoute, mailIcon, menuStrip, notice, panel, panelHeader, pill, plus, primary, quiet, recordActions, recordLabel, recordPicker, removeAction, richText,
     scrollTable, secondary, sectionTitle, selectableRecordTitle, subtitle, tabPanel, trashIcon } from './ui.js';
 
 const rowPicker = (selection, id, label) => {
@@ -20,16 +20,25 @@ const recipientOverflow = (confirmed, active, limit) => {
     return activeExcess > 0 ? `Turn off ${activeExcess} ${activeExcess === 1 ? 'address' : 'addresses'} to fit the ${limit} active spots.` : '';
 };
 
-const recipientsView = ({ recipients = [], name = '', roster_full: full = false } = {},
+const invitationProgress = (delivery, sent) => {
+    if (!delivery) return sent ? `Invited ${date(sent)}` : 'Invitation not sent';
+
+    const when = sent && ['accepted', 'preview'].includes(delivery) ? ` · ${date(sent)}` : '';
+
+    return `Invitation ${pill(delivery)}${when}`;
+};
+
+const recipientsView = ({ id: listId = '', recipients = [], name = '', roster_full: full = false } = {},
     { configured = false, owner = false, selected = new Set(), toolbar = '', limit = 93, active = 0, confirmed = 0 } = {}) => {
     const overflowError = recipientOverflow(confirmed, active, limit);
+    const waiting = recipients.some(({ invite_delivery: delivery = '' } = {}) => ['queued', 'sending', 'retry_scheduled'].includes(delivery));
     const entries = recipients.map(({ id: memberId = '', email: address = '', status = '', active: sending = false, invite_sent_at: sent = 0,
-        confirmed_at: confirmedAt = 0, can_resend_admin_invite: resendAdmin = false } = {}) => {
+        invite_delivery: delivery = '', confirmed_at: confirmedAt = 0, can_resend_admin_invite: resendAdmin = false } = {}) => {
         const email = escape(address);
         const id = escape(memberId);
         const pending = status === 'pending';
-        const inviteLabel = sent ? 'Resend invite' : 'Send invite';
-        const invite = pending ? `<small class="mt-1 block text-xs font-normal text-slate">${sent ? `Invited ${date(sent)}` : 'Invitation not sent'}</small>` : '';
+        const inviteLabel = sent || delivery ? 'Resend invite' : 'Send invite';
+        const invite = pending ? `<small class="mt-1 block text-xs font-normal text-slate">${invitationProgress(delivery, sent)}</small>` : '';
         const controls = `<div class="flex flex-wrap items-center gap-1 lg:flex-nowrap">
       ${pending ? `<button class="${inviteAction}" type="button" id="command-reinvite--${id}" title="${inviteLabel}"
         aria-label="${inviteLabel} to ${email}"${configured ? '' : ' disabled'}>${mailIcon}</button>` : ''}
@@ -54,6 +63,7 @@ const recipientsView = ({ recipients = [], name = '', roster_full: full = false 
       <hgroup><h2 class="${sectionTitle}">Recipients</h2><p class="${help} mt-1">${Math.max(0, limit - active)} of ${limit} active spots available</p>
       ${full ? `<p class="${help} mt-1">This list has no room for new addresses.</p>` : ''}</hgroup>
       <menu role="list" class="flex flex-wrap gap-2">
+        ${waiting ? `<li><a class="${quiet}" href="/${escape(listRoute(listId))}">Refresh status</a></li>` : ''}
         <li><button class="${secondary}" type="button" id="command-import-recipients"${full ? ' disabled' : ''}>Import emails</button></li>
         <li><button class="${primary}" type="button" id="command-add-recipient"${configured && !full ? '' : ' disabled'}>${plus} Add recipient</button></li>
       </menu>
@@ -278,7 +288,8 @@ export const recipientInviteForm = ({ existing = false, email = '' } = {}) => `<
     <label class="${field}">Email address
       <input class="${input}" type="email" name="email" aria-describedby="invite-help" value="${escape(email)}" ${existing ? 'readonly' : 'autofocus'} required>
     </label>
-    <p id="invite-help" class="${help}">Invite someone who has asked to join. They’ll receive a link to confirm their subscription.</p>
+    <p id="invite-help" class="${help}">Invite someone who has asked to join. The app will queue a confirmation email for this list.
+      ${existing ? 'A new invitation replaces any scheduled retry.' : ''}</p>
     ${dialogFormActions('Send invitation', { autofocus: existing })}
   </form>`;
 

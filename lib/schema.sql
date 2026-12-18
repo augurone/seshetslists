@@ -161,12 +161,146 @@ CREATE TABLE IF NOT EXISTS deliveries (
 
 CREATE INDEX IF NOT EXISTS deliveries_by_recipient ON deliveries (recipient_id);
 
+-- One automatic retry per delivery. A zero deadline uses the mailing-wide
+-- retry time. A positive deadline delays only this recipient.
+CREATE TABLE IF NOT EXISTS delivery_retries (
+  delivery_id INTEGER PRIMARY KEY REFERENCES deliveries(id) ON DELETE CASCADE,
+  retry_at INTEGER NOT NULL
+);
+
+-- A pause, unsubscribe or removal can skip a waiting recipient between
+-- batches. Retire the retry immediately, keeping the original SMTP receipt.
+CREATE TRIGGER IF NOT EXISTS skip_delivery_retry
+AFTER UPDATE OF status ON deliveries
+WHEN OLD.status = 'pending' AND NEW.status = 'skipped'
+BEGIN
+  DELETE FROM delivery_retries WHERE delivery_id = NEW.id;
+  UPDATE mailings SET notice = NULL WHERE id = NEW.mailing_id AND notice IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM deliveries WHERE mailing_id = NEW.mailing_id AND status IN ('pending', 'sending', 'unknown'));
+END;
+
 CREATE TABLE IF NOT EXISTS smtp_attempts (
   sender_email text NOT NULL REFERENCES senders(email),
   attempted_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
 CREATE INDEX IF NOT EXISTS smtp_attempts_sender_time ON smtp_attempts (sender_email, attempted_at);
+
+CREATE TABLE IF NOT EXISTS registration_mail_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  attempted_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  list_id TEXT NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+  recipient_id TEXT REFERENCES recipients(id) ON DELETE SET NULL,
+  sender_email TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('signup', 'invitation')),
+  resend INTEGER NOT NULL CHECK (resend IN (0, 1)),
+  status TEXT NOT NULL CHECK (status IN ('sending', 'accepted', 'preview', 'failed', 'deferred', 'unknown', 'skipped')),
+  detail TEXT,
+  smtp_response TEXT,
+  message_id TEXT
+);
+
+CREATE INDEX IF NOT EXISTS registration_mail_by_recipient ON registration_mail_log (recipient_id);
+CREATE INDEX IF NOT EXISTS registration_mail_by_list ON registration_mail_log (list_id);
+CREATE INDEX IF NOT EXISTS registration_mail_by_message ON registration_mail_log (message_id) WHERE message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS registration_mail_by_time ON registration_mail_log (attempted_at DESC, id DESC);
+
+-- Registration mail already has one log row per attempt. These receipts
+-- outlive the worker jobs for announcements and administrator account mail.
+CREATE TABLE IF NOT EXISTS smtp_receipts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK (kind IN ('announcement', 'admin_invitation', 'password_reset')),
+  delivery_id INTEGER REFERENCES deliveries(id) ON DELETE CASCADE,
+  admin_id TEXT REFERENCES admin_accounts(id) ON DELETE CASCADE,
+  list_id TEXT REFERENCES lists(id) ON DELETE SET NULL,
+  sender_email TEXT NOT NULL,
+  attempted_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  retry INTEGER NOT NULL CHECK (retry IN (0, 1)),
+  status TEXT NOT NULL DEFAULT 'sending' CHECK (status IN ('sending', 'accepted', 'preview', 'failed', 'deferred', 'unknown')),
+  detail TEXT,
+  smtp_response TEXT,
+  message_id TEXT,
+  CHECK ((kind = 'announcement' AND delivery_id IS NOT NULL AND admin_id IS NULL)
+      OR (kind <> 'announcement' AND admin_id IS NOT NULL AND delivery_id IS NULL))
+);
+
+CREATE INDEX IF NOT EXISTS smtp_receipts_by_message ON smtp_receipts (message_id) WHERE message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS smtp_receipts_by_delivery ON smtp_receipts (delivery_id, id DESC);
+CREATE INDEX IF NOT EXISTS smtp_receipts_by_admin ON smtp_receipts (admin_id) WHERE admin_id IS NOT NULL;
+
+-- Overlapping polls share this token. A purge removes it along with the
+-- mailbox leases so an old worker cannot claim another mailbox afterwards.
+CREATE TABLE IF NOT EXISTS bounce_poll_generation (
+  slot INTEGER PRIMARY KEY CHECK (slot = 1),
+  token TEXT NOT NULL
+);
+
+-- These cursors are independent of IMAP read flags and outbound queue jobs.
+CREATE TABLE IF NOT EXISTS bounce_mailboxes (
+  mailbox TEXT PRIMARY KEY NOT NULL,
+  uid_validity TEXT,
+  last_uid INTEGER NOT NULL DEFAULT 0,
+  last_checked_at INTEGER,
+  error TEXT,
+  more INTEGER NOT NULL DEFAULT 0,
+  lease_id TEXT,
+  lease_until INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS bounce_notices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sender_email TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  received_at INTEGER NOT NULL,
+  message_id TEXT,
+  registration_id INTEGER REFERENCES registration_mail_log(id) ON DELETE CASCADE,
+  receipt_id INTEGER REFERENCES smtp_receipts(id) ON DELETE CASCADE,
+  action TEXT NOT NULL CHECK (action IN ('failed', 'delayed', 'delivered')),
+  status_code TEXT,
+  diagnostic TEXT,
+  CHECK (registration_id IS NULL OR receipt_id IS NULL),
+  UNIQUE (sender_email, fingerprint)
+);
+
+CREATE INDEX IF NOT EXISTS bounce_by_registration ON bounce_notices (registration_id) WHERE registration_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS bounce_by_receipt ON bounce_notices (receipt_id) WHERE receipt_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS bounce_by_time ON bounce_notices (received_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS registration_jobs (
+  id TEXT PRIMARY KEY NOT NULL,
+  log_id INTEGER NOT NULL UNIQUE REFERENCES registration_mail_log(id) ON DELETE CASCADE,
+  retry_log_id INTEGER UNIQUE REFERENCES registration_mail_log(id) ON DELETE CASCADE,
+  admin_id TEXT,
+  preview INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'sending', 'retry_scheduled', 'cancelled', 'finished')),
+  attempted_at INTEGER,
+  retried INTEGER NOT NULL DEFAULT 0,
+  retry_at INTEGER,
+  cancel_reason TEXT
+);
+
+CREATE INDEX IF NOT EXISTS registration_jobs_by_state ON registration_jobs (state);
+
+CREATE TABLE IF NOT EXISTS account_mail_jobs (
+  id TEXT PRIMARY KEY NOT NULL,
+  admin_id TEXT NOT NULL UNIQUE REFERENCES admin_accounts(id) ON DELETE CASCADE,
+  reset INTEGER NOT NULL,
+  recipient_id TEXT,
+  initiator_id TEXT,
+  requested_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  sender_email TEXT NOT NULL,
+  reply_to TEXT NOT NULL,
+  preview INTEGER NOT NULL,
+  state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'sending', 'retry_scheduled', 'cancelled', 'finished')),
+  attempted_at INTEGER,
+  retried INTEGER NOT NULL DEFAULT 0,
+  retry_at INTEGER,
+  cancel_reason TEXT,
+  status TEXT,
+  detail TEXT,
+  smtp_response TEXT,
+  message_id TEXT
+);
 
 CREATE TABLE IF NOT EXISTS request_attempts (
   client TEXT PRIMARY KEY NOT NULL,

@@ -19,6 +19,7 @@ const files = new Map([
     ['/image-defaults.js', ['image-defaults.js', 'text/javascript; charset=utf-8']],
     ['/access-actions.js', ['access-actions.js', 'text/javascript; charset=utf-8']],
     ['/backup-restore.js', ['backup-restore.js', 'text/javascript; charset=utf-8']],
+    ['/bulk-invitations.js', ['bulk-invitations.js', 'text/javascript; charset=utf-8']],
     ['/compose-actions.js', ['compose-actions.js', 'text/javascript; charset=utf-8']],
     ['/compose-drafts.js', ['compose-drafts.js', 'text/javascript; charset=utf-8']],
     ['/dom.js', ['dom.js', 'text/javascript; charset=utf-8']],
@@ -37,6 +38,7 @@ const files = new Map([
     ['/list-views.js', ['list-views.js', 'text/javascript; charset=utf-8']],
     ['/mailing-views.js', ['mailing-views.js', 'text/javascript; charset=utf-8']],
     ['/mail-activity.js', ['mail-activity.js', 'text/javascript; charset=utf-8']],
+    ['/smtp-receipts.js', ['smtp-receipts.js', 'text/javascript; charset=utf-8']],
     ['/owner-views.js', ['owner-views.js', 'text/javascript; charset=utf-8']],
     ['/app.js', ['app.js', 'text/javascript; charset=utf-8']]
 ]);

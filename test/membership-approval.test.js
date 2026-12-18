@@ -10,6 +10,9 @@ import { createHandler } from '../lib/handler.js';
 import { adminSessionToken, readConfig } from '../lib/security.js';
 import { createService } from '../lib/service.js';
 import { createAccessActions } from '../public/access-actions.js';
+import { directoryInvitations, sendInvitations } from '../public/bulk-invitations.js';
+import { ownerView } from '../public/owner-views.js';
+import { registrationMailPath } from '../public/requests.js';
 import { publicLocation } from '../public/subscriber-views.js';
 
 const schema = await readFile(new URL('../lib/schema.sql', import.meta.url), 'utf8');
@@ -18,11 +21,12 @@ const replyTo = 'reply@example.test';
 
 const assertStatus = ({ status = 0 } = {}, expected) => assert.equal(status, expected);
 
-const fixture = async (t) => {
+const fixture = async (t, { deliver, preview = false, publish } = {}) => {
     const config = readConfig({
         APP_ORIGIN: 'http://localhost:3000',
         ADMIN_PASSWORD: 'test-owner-password',
         APP_SECRET: 'local-test-only-membership-approval-secret',
+        MAIL_TRANSPORT: preview ? 'preview' : 'smtp',
         MAIL_SENDERS: JSON.stringify({ [sender]: 'test' }),
         MAIL_REPLY_FORWARDERS: JSON.stringify([replyTo])
     });
@@ -39,12 +43,26 @@ const fixture = async (t) => {
 
             emails = [...emails, message];
 
+            if (typeof deliver === 'function') return deliver(message);
+
             return { accepted: to };
         },
         close() {}
     });
-    const service = createService(database, config, transportFactory);
-    const handler = createHandler({ database, config, transportFactory, service });
+    // Drain the test queue after each request so HTTP flows can follow the emailed link.
+    let pending = [];
+    const enqueueMailing = typeof publish === 'function' ? publish : (job) => { pending = [...pending, job]; };
+    const service = createService(database, config, transportFactory, { enqueueMailing });
+    const handle = createHandler({ database, config, enqueueMailing, service });
+    const handler = async (request) => {
+        const response = await handle(request);
+        const jobs = pending;
+        pending = [];
+        const { sendBatch = false } = service;
+        await Promise.all(jobs.map(sendBatch));
+
+        return response;
+    };
     const postRequest = (action, data, bearer = '') => handler(new Request(`${origin}/api/mail?action=${action}`, {
         method: 'POST', body: JSON.stringify(data), headers: {
             Origin: origin, 'Content-Type': 'application/json', 'x-seshets-lists-client-ip': '127.0.0.1',
@@ -90,7 +108,9 @@ const fixture = async (t) => {
         return { id, ...invitationLinks() };
     };
 
-    return { config, database, mailCount: () => emails.length, latestMail: () => emails.at(-1) ?? {}, get, invitationLinks, invite, listId, post, request };
+    const { sendBatch = false } = service;
+
+    return { config, database, mailCount: () => emails.length, latestMail: () => emails.at(-1) ?? {}, get, invitationLinks, invite, listId, post, request, sendBatch };
 };
 
 const accountToken = ({ text = '' } = {}, origin) => {
@@ -138,6 +158,8 @@ test('v1 accepts existing invitations and reset links with the same sessions and
     assert.deepEqual(await reset.json(), { submitted: true, preview_mail: false });
     const { subject = '', ...resetMail } = latestMail();
     assert.match(subject, /^Reset/);
+    const { admins: [active = {}] = [] } = await (await request('GET', '/api/v1/admins')).json();
+    assert.equal(Object.hasOwn(active, 'invitation'), false);
     const resetToken = accountToken(resetMail, origin);
     const rewrite = `/api/mail?v1_list_path=admin-account&token=${resetToken}`;
     const resetPage = await request('GET', rewrite, {}, anonymous);
@@ -159,6 +181,58 @@ test('v1 accepts existing invitations and reset links with the same sessions and
     const logout = await request('DELETE', session, {}, { bearer: newSession });
     assertStatus(logout, 200);
     assert.deepEqual(await logout.json(), { signed_in: false });
+});
+
+test('owners see the current admin invitation result through a retry and replacement', async (t) => {
+    let job = {};
+    let attempts = 0;
+    const { promise: started = false, resolve: begin = false } = Promise.withResolvers();
+    const { promise: sending = false, reject: refuse = false } = Promise.withResolvers();
+    const { database = {}, request, latestMail, sendBatch = false } = await fixture(t, {
+        publish(queued) { job = queued; },
+        deliver() {
+            attempts += 1;
+
+            if (attempts === 1) throw { command: 'RCPT TO', responseCode: 451, response: '451 4.7.1 Try later' };
+
+            begin();
+
+            return sending;
+        }
+    });
+    const path = '/api/v1/admins';
+    const invite = () => request('POST', path, { name: 'New Admin', email: 'admin@example.test' });
+    const report = async () => (await request('GET', path)).json();
+    assertStatus(await invite(), 200);
+    await sendBatch(job);
+    const { messageId: first = '' } = latestMail();
+    const deferred = ownerView({ page: 'admins', data: await report() });
+    assert.match(deferred, /Retry scheduled/);
+    assert.match(deferred, /Next attempt/);
+    assert.match(deferred, /451 4\.7\.1/);
+
+    await database.query('UPDATE account_mail_jobs SET retry_at = unixepoch() - 1');
+    const retry = sendBatch(job);
+    await started;
+    const { admins: [{ invitation = {} } = {}] = [] } = await report();
+    refuse({ command: 'RCPT TO', responseCode: 550, response: '550 5.1.1 PRIVATE' });
+    await retry;
+    assert.deepEqual(invitation, { status: 'sending' });
+    const { messageId: second = '' } = latestMail();
+    const data = await report();
+    const { admins: [{ invitation: { status = '', message_id: recorded = '' } = {} } = {}] = [] } = data;
+    assert.notEqual(first, second);
+    assert.deepEqual([status, recorded], ['failed', second]);
+    const html = ownerView({ page: 'admins', data });
+    assert.match(html, /Failed/);
+    assert.match(html, /550 5\.1\.1/);
+    assert.match(html, /Message-ID/);
+    assert.doesNotMatch(JSON.stringify(data), /PRIVATE|link_hash|token/);
+
+    assertStatus(await invite(), 200);
+    const replacement = ownerView({ page: 'admins', data: await report() });
+    assert.match(replacement, /Queued/);
+    assert.doesNotMatch(replacement, /550 5\.1\.1|Message-ID <code>/);
 });
 
 test('v1 app-wide admin tools preserve owner and co-owner restrictions', async (t) => {
@@ -306,6 +380,293 @@ const addAdmin = async (database, config, email) => {
 
     return { id, bearer: adminSessionToken(config, { id, session_version: sessionVersion }) };
 };
+
+test('Owner Add to a list sends a new link by directory ID and keeps one address with two independent memberships', async (t) => {
+    const { config = {}, database = {}, request, invite, listId = '', invitationLinks, mailCount, latestMail } = await fixture(t);
+    const email = 'reader@example.test';
+    const { token: original = '', id: first = '' } = await invite(email);
+    const confirm = token => request('POST', '/api/v1/confirm', { token }, { bearer: '' });
+    assertStatus(await confirm(original), 200);
+    const { id: second = '' } = await (await request('POST', lists, listSettings)).json();
+    const directory = async () => {
+        const { recipients = [] } = await (await request('GET', '/api/v1/recipients')).json();
+
+        assert.equal(recipients.length, 1);
+
+        return recipients;
+    };
+    const before = await directory();
+    const [{ id: addressId = '' } = {}] = before;
+    const selected = new Set([addressId]);
+    assert.notEqual(addressId, first);
+    assert.deepEqual(directoryInvitations(before, selected, listId), []);
+    const targets = directoryInvitations(before, selected, second);
+    assert.deepEqual(targets, [{ email_id: addressId }]);
+    const path = `${lists}/${second}/memberships`;
+    const { id: manager = '', bearer = '' } = await addAdmin(database, config, 'manager@example.test');
+    assertStatus(await request('PUT', `${lists}/${second}/admins`, { admin_id: manager }), 200);
+    assertStatus(await request('POST', path, { email_id: addressId }, { bearer }), 403);
+    assertStatus(await request('POST', path, { email_id: randomUUID() }), 404);
+    assertStatus(await request('POST', path, { email_id: addressId, email }), 400);
+    assertStatus(await request('POST', '/api/v1/subscribe', { list_id: second, email_id: addressId }, { bearer: '' }), 400);
+    assert.equal(mailCount(), 1);
+    await sendInvitations(targets, 'test transport', async (target) => {
+        assertStatus(await request('POST', path, target), 201);
+    });
+    const { token: link = '' } = invitationLinks();
+    const { envelope: { to = [] } = {}, subject = '' } = latestMail();
+    assert.deepEqual(to, [email]);
+    assert.match(subject, /V1 updates/);
+    assert.notEqual(link, original);
+    assert.equal(mailCount(), 2);
+    assertStatus(await confirm(original), 200);
+    const [{ id: shared = '', confirmed_lists: joined = [], pending_lists: pending = [] } = {}] = await directory();
+    assert.equal(shared, addressId);
+    assert.deepEqual(joined, [{ id: listId, name: 'Updates' }]);
+    assert.deepEqual(pending, [{ id: second, name: 'V1 updates' }]);
+    assertStatus(await confirm(link), 200);
+    const after = await directory();
+    const [{ id: sameAddress = '', confirmed_lists: both = [], pending_lists: waiting = [] } = {}] = after;
+    assert.equal(sameAddress, addressId);
+    assert.deepEqual(both, [...joined, ...pending]);
+    assert.deepEqual(waiting, []);
+    assert.deepEqual(directoryInvitations(after, selected, second), []);
+    assertStatus(await request('POST', path, { email_id: addressId }), 409);
+    assert.equal(mailCount(), 2);
+});
+
+test('an existing address gets an independent signup link and confirmation for each list', async (t) => {
+    const { database = {}, request, invite, listId = '', invitationLinks, mailCount } = await fixture(t);
+    const email = 'reader@mac.com';
+    const anonymous = { bearer: '' };
+    const { id: first = '', token: firstToken = '' } = await invite(email);
+    const confirm = token => request('POST', '/api/v1/confirm', { token }, anonymous);
+    assertStatus(await confirm(firstToken), 200);
+
+    const second = await request('POST', lists, { ...listSettings, public_signup: true });
+    const { id: otherList = '' } = await second.json();
+    const signup = () => request('POST', '/api/v1/subscribe', { list_id: otherList, email: email.toUpperCase() }, anonymous);
+    assertStatus(await signup(), 200);
+    const { token: secondToken = '', unsubscribe = '' } = invitationLinks();
+
+    assert.notEqual(firstToken, secondToken);
+    assert.equal(mailCount(), 2);
+    const memberships = async () => {
+        const { rows = [] } = await database.query(`SELECT r.id, r.list_id, r.email_id, r.status FROM recipients r
+            JOIN emails e ON r.email_id = e.id WHERE e.address = ? ORDER BY r.rowid`, [email]);
+
+        return rows;
+    };
+    assertStatus(await confirm(firstToken), 200);
+    const [{ id = '', list_id: originalList = '', email_id: original = '', status = '' } = {},
+        { id: other = '', list_id: target = '', email_id: shared = '', status: pending = '' } = {}] = await memberships();
+    assert.deepEqual([id, originalList, status], [first, listId, 'confirmed']);
+    assert.deepEqual([target, shared, pending], [otherList, original, 'pending']);
+    assert.notEqual(id, other);
+    assertStatus(await confirm(secondToken), 200);
+    assert.deepEqual((await memberships()).map(({ status: state = '' }) => state), ['confirmed', 'confirmed']);
+    assert.deepEqual(await (await signup()).json(), { submitted: true });
+    assert.equal(mailCount(), 2);
+
+    const { events = [] } = await (await request('GET', registrationMailPath)).json();
+    assert.deepEqual(events.map(({ list_name: name = '', status: result = '', source = '', resend = false }) => [name, source, result, resend]), [
+        ['V1 updates', 'signup', 'skipped', true], ['V1 updates', 'signup', 'accepted', false], ['Updates', 'invitation', 'accepted', false]
+    ]);
+    assertStatus(await request('POST', '/api/v1/unsubscribe', { token: unsubscribe, scope: 'list' }, anonymous), 200);
+    assert.deepEqual((await memberships()).map(({ id: member = '' }) => member), [first]);
+    const { events: history = [] } = await (await request('GET', registrationMailPath)).json();
+    assert.deepEqual(history.map(({ email: address = '' }) => address ?? 'removed'), ['removed', 'removed', email]);
+});
+
+test('a queue outage keeps public signup responses private and reports manual invitation failures', async (t) => {
+    const { listId = '', request, mailCount } = await fixture(t, { publish() { throw new Error('Queue unavailable'); } });
+    const list = `${lists}/${listId}`;
+    const members = `${list}/memberships`;
+    const confirmed = 'confirmed@example.test';
+    const recent = 'recent@example.test';
+
+    assertStatus(await request('PUT', list, { ...listSettings, public_signup: true }), 200);
+    assertStatus(await request('POST', `${members}/import`, { emails: confirmed }), 200);
+    const { recipients: [{ id = '' } = {}] = [] } = await (await request('GET', members)).json();
+    assertStatus(await request('POST', `${members}/${id}/approve`), 200);
+    const signup = async (email) => {
+        const response = await request('POST', '/api/v1/subscribe', { list_id: listId, email }, { bearer: '' });
+
+        assertStatus(response, 200);
+        assert.deepEqual(await response.json(), { submitted: true });
+    };
+
+    await signup(confirmed);
+    await signup(recent);
+    await signup(recent);
+    const invitation = await request('POST', members, { email: 'manual@example.test' });
+    assertStatus(invitation, 503);
+    const { code = '' } = await invitation.json();
+    assert.equal(code, 'queue_unavailable');
+    assert.equal(mailCount(), 0);
+    const { events = [] } = await (await request('GET', registrationMailPath)).json();
+    assert.deepEqual(events.map(({ source = '', status = '' }) => [source, status]), [
+        ['invitation', 'failed'], ['signup', 'skipped'], ['signup', 'failed'], ['signup', 'skipped']
+    ]);
+});
+
+test('approval while SMTP is in progress does not hide the actual result or allow a duplicate send', async (t) => {
+    const { promise: started = false, resolve: signalStart = false } = Promise.withResolvers();
+    const { promise: sending = false, resolve: finish = false } = Promise.withResolvers();
+    let job = {};
+    const { request, listId = '', sendBatch = false, mailCount } = await fixture(t, {
+        publish(queued) { job = queued; },
+        deliver() {
+            signalStart();
+
+            return sending;
+        }
+    });
+    const members = `${lists}/${listId}/memberships`;
+    const email = 'in-flight@example.test';
+    const { id = '' } = await (await request('POST', members, { email })).json();
+    const report = async () => (await request('GET', registrationMailPath)).json();
+    const pending = sendBatch(job);
+    await started;
+    assertStatus(await request('POST', `${members}/${id}/approve`), 200);
+    const { events: [during = {}] = [] } = await report();
+    finish({ accepted: [email], response: '250 2.0.0 OK queued as Q123' });
+    await pending;
+    await sendBatch(job);
+    const { status = '', detail = '' } = during;
+    assert.equal(status, 'sending');
+    assert.equal(detail, null);
+    const { events: [{ status: result = '', smtp_response: receipt = '' } = {}] = [] } = await report();
+    assert.deepEqual([result, receipt, mailCount()], ['accepted', '250 2.0.0 queued as Q123', 1]);
+    const { recipients: [{ status: confirmed = '', invite_sent_at: sent = 0 } = {}] = [] } = await (await request('GET', members)).json();
+    assert.equal(confirmed, 'confirmed');
+    assert.equal(sent, null);
+});
+
+test('a deferred signup, suppressed retries and a successful resend leave distinct owner-only SMTP records', async (t) => {
+    let attempts = 0;
+    const { database = {}, config = {}, request, listId = '', invitationLinks } = await fixture(t, {
+        deliver({ envelope: { to = [] } = {} } = {}) {
+            attempts += 1;
+
+            if (attempts === 1) throw { responseCode: 451, response: '451 4.7.1 Try again later SECRET', command: 'RCPT TO' };
+
+            return { accepted: to, response: '250 2.0.0 Ok: queued as XYZ-123 SECRET', messageId: '<local-abc@example.test>' };
+        }
+    });
+    const { id: adminId = '', bearer = '' } = await addAdmin(database, config, 'manager@example.test');
+    const list = `${lists}/${listId}`;
+    const anonymous = { bearer: '' };
+    assertStatus(await request('PUT', list, { ...listSettings, public_signup: true }), 200);
+    assertStatus(await request('PUT', `${list}/admins`, { admin_id: adminId }), 200);
+    const email = 'signup@example.test';
+    const signup = () => request('POST', '/api/v1/subscribe', { list_id: listId, email }, anonymous);
+    const deferral = await signup();
+    assertStatus(deferral, 200);
+    assert.deepEqual(await deferral.json(), { submitted: true });
+    assert.deepEqual(await (await signup()).json(), { submitted: true });
+    const cooldown = await request('POST', `${list}/memberships`, { email }, { bearer });
+    assertStatus(cooldown, 429);
+    const { code = '' } = await cooldown.json();
+    assert.equal(code, 'invitation_cooldown');
+    assert.equal(attempts, 1);
+    const { rows: [{ id = '', invite_sent_at: last = 0 } = {}] = [] } = await database.query('SELECT id, invite_sent_at FROM recipients');
+    assert.equal(last, null);
+    await database.query('UPDATE recipients SET invited_at = unixepoch() - 301');
+    assert.deepEqual(await (await signup()).json(), { submitted: true });
+    const { token = '' } = invitationLinks();
+    await database.query('UPDATE recipients SET invited_at = unixepoch() - 301');
+    assert.deepEqual(await (await signup()).json(), { submitted: true });
+    assertStatus(await request('POST', `${list}/memberships/${id}/approve`), 200);
+    assert.equal(attempts, 2);
+    const { rows: [quota = {}] = [] } = await database.query('SELECT COUNT(*) AS total FROM smtp_attempts');
+    assert.deepEqual(quota, { total: 2 });
+
+    assertStatus(await request('GET', registrationMailPath, {}, anonymous), 401);
+    assertStatus(await request('GET', registrationMailPath, {}, { bearer }), 403);
+    assertStatus(await request('GET', `${registrationMailPath}?offset=-1`), 400);
+    assertStatus(await request('POST', registrationMailPath), 405);
+    assertStatus(await request('PUT', '/api/v1/admins/co-owner', { admin_id: adminId }), 200);
+    const report = await request('GET', '/api/mail?v1_list_path=registration-mail', {}, { bearer });
+    assertStatus(report, 200);
+    const { headers = new Headers() } = report;
+    assert.match(headers.get('cache-control'), /no-store/);
+    const data = await report.json();
+    const { events = [] } = data;
+    const [{ detail: recent = '' } = {}, accepted = {}, , { detail: skipped = '' } = {}, deferred = {}] = events;
+    assert.deepEqual(events.map(({ status = '' }) => status), ['skipped', 'accepted', 'skipped', 'skipped', 'cancelled']);
+    assert.match(recent, /hour/);
+    assert.match(skipped, /five minutes/);
+    const { smtp_response: reply = '', message_id: messageId = '', resend = false, email: address = '', sender_email: from = '' } = accepted;
+    assert.deepEqual([reply, messageId, resend, address, from], ['250 2.0.0 queued as XYZ-123', '<local-abc@example.test>', true, email, sender]);
+    const { smtp_response: reason = '', resend: first = true } = deferred;
+    assert.deepEqual([reason, first], ['451 4.7.1', false]);
+    assert.equal(JSON.stringify(events).includes(token), false);
+    assert.doesNotMatch(JSON.stringify(events), /SECRET|nonce|unsubscribe|password/);
+    const html = ownerView({ page: 'registration-mail', data });
+    assert.match(html, /Accepted by SMTP/);
+    assert.match(html, /&lt;local-abc@example.test&gt;/);
+    assert.match(html, /Cancelled/);
+    assertStatus(await request('PUT', '/api/v1/admins/co-owner', { admin_id: '' }), 200);
+    assertStatus(await request('GET', '/api/mail?v1_list_path=registration-mail', {}, { bearer }), 403);
+    const { recipients: [member = {}] = [] } = await (await request('GET', `${list}/memberships`, {}, { bearer })).json();
+    const { invite_delivery: delivery = '' } = member;
+    assert.equal(delivery, 'accepted');
+    assert.doesNotMatch(JSON.stringify(member), /smtp_response|message_id|XYZ-123/);
+});
+
+test('registration mail distinguishes a rejection, an unknown outcome, a provider deferral and a blocked send', async (t) => {
+    const { request, listId = '', mailCount } = await fixture(t, {
+        deliver({ envelope: { to: [address = ''] = [] } = {} } = {}) {
+            if (address === 'rejected@example.test') throw { command: 'RCPT TO', responseCode: 550, response: '550 5.1.1 Address rejected' };
+
+            if (address === 'timeout@example.test') throw { code: 'ETIMEDOUT', timeoutType: 'SOCKET_TIMEOUT' };
+
+            throw { responseCode: 452, response: '452 4.2.2 Quota exceeded' };
+        }
+    });
+    const attempt = email => request('POST', `${lists}/${listId}/memberships`, { email });
+    assertStatus(await attempt('rejected@example.test'), 201);
+    assertStatus(await attempt('timeout@example.test'), 201);
+    assertStatus(await attempt('quota@example.test'), 201);
+    const blocked = await attempt('blocked@example.test');
+    assertStatus(blocked, 201);
+    const { delivery = '' } = await blocked.json();
+    assert.equal(delivery, 'queued');
+    assert.equal(mailCount(), 3);
+    const { events = [] } = await (await request('GET', registrationMailPath)).json();
+    assert.deepEqual(events.map(({ status = '', smtp_response: response = '' }) => [status, response ?? '']),
+        [['retry_scheduled', ''], ['retry_scheduled', '452 4.2.2'], ['unknown', ''], ['failed', '550 5.1.1']]);
+});
+
+test('registration mail labels previews, pages newest first and retires interrupted sends as unknown', async (t) => {
+    const { database = {}, invite, request, listId = '' } = await fixture(t, { preview: true });
+    const { id = '' } = await invite('preview@example.test');
+    await database.query(`WITH RECURSIVE seq(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM seq WHERE n < 100)
+        INSERT INTO registration_mail_log (list_id, recipient_id, sender_email, source, resend, status, attempted_at)
+        SELECT ?, ?, ?, 'invitation', 1, 'sending', unixepoch() - 121 FROM seq`, [listId, id, sender]);
+    const first = await (await request('GET', registrationMailPath)).json();
+    const { events = [], more = false } = first;
+    assert.equal(events.length, 100);
+    assert.equal(more, true);
+    const [{ status = '', message_id: reference = '', smtp_response: reply = '' } = {}, ...older] = events;
+    assert.equal(status, 'preview');
+    assert.equal(reference, null);
+    assert.equal(reply, null);
+    const html = ownerView({ page: 'registration-mail', data: first });
+    assert.match(html, /Preview only/);
+    assert.doesNotMatch(html, /Accepted by SMTP/);
+    const page = await (await request('GET', `${registrationMailPath}?offset=100`)).json();
+    const { events: remaining = [], more: next = true } = page;
+    assert.deepEqual([remaining.length, next], [1, false]);
+    const [{ id: oldest = 0, status: last = '' } = {}] = remaining;
+    assert.equal(last, 'unknown');
+    assert.ok(older.every(({ id: logId = 0, status: result = '' }) => result === 'unknown' && logId > oldest));
+    assert.match(ownerView({ page: 'registration-mail', data: page }), /Previous page/);
+    assertStatus(await request('DELETE', `${lists}/${listId}`), 200);
+    const { rows = [] } = await database.query('SELECT id FROM registration_mail_log');
+    assert.deepEqual(rows, []);
+});
 
 test('v1 list management keeps the existing dashboard session and list permissions', async (t) => {
     const { config = {}, database = {}, listId = '', request } = await fixture(t);

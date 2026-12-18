@@ -6,7 +6,7 @@ import { createClient } from '@libsql/client';
 
 import { openTursoClient } from '../lib/db.js';
 import { loadEnvironment } from '../lib/environment.js';
-import { pauseUnattributedMailings } from '../lib/mailing-queue.js';
+import { mailingQueueMigrations } from '../lib/mailing-queue.js';
 import { pauseOverflowRecipients } from '../lib/recipient-limits.js';
 
 const schemaObjects = `SELECT name, type, sql FROM sqlite_schema
@@ -60,9 +60,9 @@ const installMissingSchema = async (client, expected = []) => {
         const created = names(missing);
         const statements = missing.map(({ sql = '' } = {}) => sql);
         const inactive = created.includes('inactive_recipients') ? [pauseOverflowRecipients] : [];
-        const initiators = created.includes('mailing_job_initiators') ? pauseUnattributedMailings : [];
+        const queue = mailingQueueMigrations(new Set(names(live)));
 
-        await tx.batch([...statements, ...inactive, ...initiators]);
+        await tx.batch([...statements, ...inactive, ...queue]);
         const { rows: installed = [] } = await tx.execute(schemaObjects);
         const remaining = missingSchemaObjects(expected, installed);
 
