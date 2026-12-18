@@ -1,183 +1,328 @@
 import { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
+
+import { createElement, setControlValue } from '../public/dom.js';
 import { maxImageRequestBytes, messageLink } from '../public/message-limits.js';
 import { editorImages, InlineImage } from './inline-image.js';
 
 export { changeImage, insertImages } from './inline-image.js';
 
-function acceptFileDrag(view, event) {
-  if (!Array.from(event.dataTransfer?.types ?? []).includes('Files')) return false;
-  event.preventDefault();
-  event.dataTransfer.dropEffect = 'copy';
-  if (!view.dom.dataset.fileDrag) view.dom.dataset.fileDrag = 'true';
-  return true;
-}
+const commands = new Map([
+    ['bold', ['bold', 'toggleBold']],
+    ['italic', ['italic', 'toggleItalic']],
+    ['underline', ['underline', 'toggleUnderline']],
+    ['heading', ['heading', 'toggleHeading', { level: 2 }]],
+    ['bullets', ['bulletList', 'toggleBulletList']],
+    ['numbers', ['orderedList', 'toggleOrderedList']],
+    ['quote', ['blockquote', 'toggleBlockquote']]
+]);
 
-export function mountMessageEditor(form, { content, findImage, loadImage, openSettings, onSelectImage, onUpdate, onFiles }) {
-  const linkButton = form.querySelector('button[aria-controls="message-link-fields"]');
-  const linkFields = form.querySelector('#message-link-fields');
-  const linkInput = form.querySelector('#message-link-url');
-  const linkError = form.querySelector('#message-link-error');
-  const removeLink = form.querySelector('#remove-message-link');
-  const openLink = form.querySelector('#open-message-link');
-  const message = form.querySelector('[role="textbox"][aria-labelledby="message-label"]');
-  const commands = {
-    bold: ['bold', 'toggleBold'],
-    italic: ['italic', 'toggleItalic'],
-    underline: ['underline', 'toggleUnderline'],
-    heading: ['heading', 'toggleHeading', { level: 2 }],
-    bullets: ['bulletList', 'toggleBulletList'],
-    numbers: ['orderedList', 'toggleOrderedList'],
-    quote: ['blockquote', 'toggleBlockquote']
-  };
-  const formatButtons = [...form.querySelectorAll('button[name="format"][aria-pressed]')];
+const getControl = (form, selector = '') => {
+    const control = form.querySelector(selector);
 
-  function updateControls(editor) {
-    for (const button of formatButtons) {
-      const [mark, , options] = commands[button.value];
-      button.setAttribute('aria-pressed', String(editor.isActive(mark, options)));
-    }
-    linkButton.setAttribute('aria-pressed', String(editor.isActive('link')));
-  }
+    if (!control) throw new Error(`Missing message editor control ${selector}.`);
 
-  const editor = new Editor({
-    element: { mount: message },
-    extensions: [StarterKit.configure({
-      heading: { levels: [2, 3] }, code: false, codeBlock: false, horizontalRule: false, dropcursor: false,
-      link: { openOnClick: false, enableClickSelection: true, autolink: true, linkOnPaste: true, defaultProtocol: 'https',
-        isAllowedUri: url => Boolean(messageLink(url)) }
-    }), InlineImage.configure({ findImage, loadImage, openSettings })],
-    content,
-    injectCSS: false,
-    editorProps: {
-      attributes: {
-        class: 'flow-root min-h-44 min-w-0 cursor-text whitespace-pre-wrap rounded-b-md px-3 py-3 focus-visible:outline-offset-[-2px] data-[file-drag=true]:bg-parchment/50 data-[file-drag=true]:outline-2 data-[file-drag=true]:outline-offset-[-2px] data-[file-drag=true]:outline-ruby sm:min-h-52 [&_a]:py-1'
-      },
-      handlePaste(view, event) {
-        const files = [...(event.clipboardData?.files ?? [])];
-        if (!files.length) return false;
-        onFiles(files, view.state.selection.to);
+    return control;
+};
+
+const acceptFileDrag = ({ dom = false } = {}, event) => {
+    const { dataTransfer = false } = event;
+
+    if (!dataTransfer || !dom) return false;
+
+    const { types = [] } = dataTransfer;
+
+    if (!Array.from(types).includes('Files')) return false;
+
+    event.preventDefault();
+
+    // eslint-disable-next-line resilient/prefer-safe-transformations -- The browser reads dropEffect from the active native drag event.
+    dataTransfer.dropEffect = 'copy';
+    dom.setAttribute('data-file-drag', 'true');
+
+    return true;
+};
+
+const selectionOf = ({ state: { selection = {} } = {} } = {}) => selection;
+
+const editorFileHandlers = (onFiles) => {
+    const handleFiles = (view, files = []) => {
+        if (!files.length || typeof onFiles !== 'function') return false;
+
+        const { to = 0 } = selectionOf(view);
+
+        onFiles(files, to);
+
         return true;
-      },
-      handleDOMEvents: {
-        dragenter: acceptFileDrag,
-        dragover: acceptFileDrag,
-        dragleave(view, event) {
-          if (!(event.relatedTarget instanceof Node) || !view.dom.contains(event.relatedTarget)) delete view.dom.dataset.fileDrag;
-          return false;
-        },
-        drop(view, event) {
-          delete view.dom.dataset.fileDrag;
-          const files = [...(event.dataTransfer?.files ?? [])];
-          if (!files.length) return false;
-          event.preventDefault();
-          onFiles(files, view.state.selection.to);
-          return true;
+    };
+
+    const handlePaste = (view, { clipboardData = false } = {}) => {
+        if (!clipboardData) return false;
+
+        const { files = [] } = clipboardData;
+
+        return handleFiles(view, Array.from(files));
+    };
+
+    return {
+        handlePaste,
+        handleDOMEvents: {
+            dragenter: acceptFileDrag,
+            dragover: acceptFileDrag,
+            dragleave({ dom = false } = {}, { relatedTarget = false } = {}) {
+                if (!dom) return false;
+
+                if (!(relatedTarget instanceof Node) || !dom.contains(relatedTarget)) dom.removeAttribute('data-file-drag');
+
+                return false;
+            },
+            drop(view, event) {
+                const { dom = false } = view;
+                const { dataTransfer = false } = event;
+
+                if (dom) dom.removeAttribute('data-file-drag');
+
+                if (!dataTransfer) return false;
+
+                const { files = [] } = dataTransfer;
+
+                if (!files.length || typeof onFiles !== 'function') return false;
+
+                event.preventDefault();
+
+                return handleFiles(view, Array.from(files));
+            }
         }
-      }
-    },
-    onSelectionUpdate: ({ editor }) => {
-      const image = editor.state.selection.node;
-      if (image?.type.name === InlineImage.name) onSelectImage(image.attrs.key);
-    },
-    onUpdate: ({ editor }) => onUpdate(editor.getHTML(), editorImages(editor)),
-    onTransaction: ({ editor }) => updateControls(editor)
-  });
+    };
+};
 
-  for (const button of formatButtons) {
-    button.addEventListener('click', () => {
-      const [, method, options] = commands[button.value];
-      editor.chain().focus()[method](options).run();
+const imageSelected = (editor, onSelectImage) => {
+    const { node = false } = selectionOf(editor);
+
+    if (!node || typeof onSelectImage !== 'function') return;
+
+    const { type: { name = '' } = {}, attrs: { key = '' } = {} } = node;
+    const { name: imageName = 'inlineImage' } = InlineImage;
+
+    if (name === imageName) onSelectImage(key);
+};
+
+const formatName = ({ value = '' } = {}) => value;
+
+const wireFormatControls = (editor, buttons = []) => {
+    buttons.forEach((button) => {
+        const [, method = '', ...options] = commands.get(formatName(button)) ?? [];
+
+        if (!method) return;
+
+        button.addEventListener('click', () => {
+            const edit = editor.chain().focus();
+
+            edit[method](...options).run();
+        });
     });
-  }
+};
 
-  function closeLinkFields() {
-    linkButton.setAttribute('aria-expanded', 'false');
-    linkFields.hidden = true;
-    editor.commands.focus();
-  }
+const wireLinkControls = (editor, form, button) => {
+    const fields = getControl(form, '#message-link-fields');
+    const input = getControl(form, '#message-link-url');
+    const error = getControl(form, '#message-link-error');
+    const remove = getControl(form, '#remove-message-link');
+    const open = getControl(form, '#open-message-link');
+    const apply = getControl(form, '#apply-message-link');
 
-  function setLink() {
-    const href = messageLink(linkInput.value);
-    if (!href) {
-      linkInput.setAttribute('aria-invalid', 'true');
-      linkError.textContent = 'Enter a full link beginning with https://, http://, or mailto:.';
-      linkInput.focus();
-      return;
-    }
-    const edit = editor.chain().extendMarkRange('link');
-    if (editor.state.selection.empty && !editor.isActive('link')) {
-      edit.insertContent({ type: 'text', text: href, marks: [{ type: 'link', attrs: { href } }] }).unsetLink().run();
-    } else {
-      edit.setLink({ href }).run();
-    }
-    closeLinkFields();
-  }
+    const closeFields = () => {
+        button.setAttribute('aria-expanded', 'false');
+        fields.setAttribute('hidden', '');
+        editor.commands.focus();
+    };
 
-  linkButton.addEventListener('click', () => {
-    if (!linkFields.hidden) {
-      closeLinkFields();
-      return;
-    }
-    linkInput.value = editor.getAttributes('link').href ?? '';
-    const href = messageLink(linkInput.value);
-    openLink.hidden = !href;
-    if (href) openLink.href = href;
-    linkInput.removeAttribute('aria-invalid');
-    linkError.textContent = '';
-    removeLink.hidden = !editor.isActive('link');
-    linkFields.hidden = false;
-    linkButton.setAttribute('aria-expanded', 'true');
-    linkInput.focus();
-  });
-  form.addEventListener('keydown', event => {
-    if (editor.isFocused && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-      event.preventDefault();
-      linkButton.click();
-    }
-  });
-  form.querySelector('#apply-message-link').addEventListener('click', setLink);
-  removeLink.addEventListener('click', () => {
-    editor.chain().extendMarkRange('link').unsetLink().run();
-    closeLinkFields();
-  });
-  linkFields.addEventListener('keydown', event => {
-    if (event.key === 'Escape') closeLinkFields();
-    if (event.target === linkInput && event.key === 'Enter') {
-      event.preventDefault();
-      setLink();
-    }
-  });
-  return editor;
-}
+    const setLink = () => {
+        const { value = '' } = input;
+        const href = messageLink(value);
 
-export async function prepareImageUpload(file, format) {
-  const needsSmallerUpload = file.size > maxImageRequestBytes;
-  // Some browsers can decode BMP, ICO, or HEIC even when the server cannot.
-  if (!needsSmallerUpload && !/\.(bmp|dib|ico|heic|heif)$/i.test(file.name)) return file;
-  let bitmap;
-  try {
-    bitmap = await createImageBitmap(file);
-    const canvas = document.createElement('canvas');
-    const ctx = canvas.getContext('2d', { alpha: format !== 'jpg' });
-    for (const max of [1600, 1200, 900]) {
-      const ratio = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
-      canvas.width = Math.max(1, Math.round(bitmap.width * ratio));
-      canvas.height = Math.max(1, Math.round(bitmap.height * ratio));
-      if (format === 'jpg') {
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-      }
-      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      const type = format === 'jpg' ? 'image/jpeg' : 'image/png';
-      const blob = await new Promise(resolve => canvas.toBlob(resolve, type, 0.94));
-      if (blob?.size && blob.size <= maxImageRequestBytes) return new File([blob], file.name, { type });
+        if (!href) {
+            input.setAttribute('aria-invalid', 'true');
+            error.replaceChildren('Enter a full link beginning with https://, http://, or mailto:.');
+            input.focus();
+
+            return;
+        }
+
+        const edit = editor.chain().extendMarkRange('link');
+        const { empty = false } = selectionOf(editor);
+        const updated = empty && !editor.isActive('link')
+            ? edit.insertContent({ type: 'text', text: href, marks: [{ type: 'link', attrs: { href } }] }).unsetLink()
+            : edit.setLink({ href });
+
+        updated.run();
+        closeFields();
+    };
+
+    button.addEventListener('click', () => {
+        if (!fields.hasAttribute('hidden')) {
+            closeFields();
+
+            return;
+        }
+
+        const { href: previous = '' } = editor.getAttributes('link');
+        const href = messageLink(previous);
+
+        setControlValue(input, previous ?? '');
+        open.toggleAttribute('hidden', !href);
+
+        if (href) open.setAttribute('href', href);
+
+        input.removeAttribute('aria-invalid');
+        error.replaceChildren();
+        remove.toggleAttribute('hidden', !editor.isActive('link'));
+        fields.removeAttribute('hidden');
+        button.setAttribute('aria-expanded', 'true');
+        input.focus();
+    });
+
+    form.addEventListener('keydown', (event) => {
+        const { isFocused = false } = editor;
+        const { metaKey = false, ctrlKey = false, key = '' } = event;
+
+        if (!isFocused || !(metaKey || ctrlKey) || key.toLowerCase() !== 'k') return;
+
+        event.preventDefault();
+        button.click();
+    });
+
+    apply.addEventListener('click', setLink);
+    remove.addEventListener('click', () => {
+        const edit = editor.chain().extendMarkRange('link');
+
+        edit.unsetLink().run();
+        closeFields();
+    });
+    fields.addEventListener('keydown', (event) => {
+        const { key = '', target = false } = event;
+
+        if (key === 'Escape') closeFields();
+
+        if (target !== input || key !== 'Enter') return;
+
+        event.preventDefault();
+        setLink();
+    });
+};
+
+export const mountMessageEditor = (form, {
+    content = '', findImage = false, loadImage = false, openSettings = false, onSelectImage = false, onUpdate = false, onFiles = false
+} = {}) => {
+    const linkButton = getControl(form, 'button[aria-controls="message-link-fields"]');
+    const message = getControl(form, '[role="textbox"][aria-labelledby="message-label"]');
+    const formatButtons = Array.from(form.querySelectorAll('button[name="format"][aria-pressed]'));
+
+    const updateControls = (editor) => {
+        if (!editor) return;
+
+        formatButtons.forEach((button) => {
+            const [mark = '', , ...options] = commands.get(formatName(button)) ?? [];
+
+            if (mark) button.setAttribute('aria-pressed', String(editor.isActive(mark, ...options)));
+        });
+
+        linkButton.setAttribute('aria-pressed', String(editor.isActive('link')));
+    };
+
+    const editor = new Editor({
+        element: { mount: message },
+        extensions: [StarterKit.configure({
+            heading: { levels: [2, 3] }, code: false, codeBlock: false, horizontalRule: false, dropcursor: false,
+            link: { openOnClick: false, enableClickSelection: true, autolink: true, linkOnPaste: true, defaultProtocol: 'https',
+                isAllowedUri: url => Boolean(messageLink(url)) }
+        }), InlineImage.configure({ findImage, loadImage, openSettings })],
+        content,
+        injectCSS: false,
+        editorProps: {
+            attributes: {
+                class: [
+                    'flow-root min-h-44 min-w-0 cursor-text whitespace-pre-wrap rounded-b-md px-3 py-3',
+                    'focus-visible:outline-offset-[-2px] data-[file-drag=true]:bg-parchment/50 data-[file-drag=true]:outline-2',
+                    'data-[file-drag=true]:outline-offset-[-2px] data-[file-drag=true]:outline-ruby sm:min-h-52 [&_a]:py-1'
+                ].join(' ')
+            },
+            ...editorFileHandlers(onFiles)
+        },
+        onSelectionUpdate: ({ editor = false } = {}) => {
+            if (editor) imageSelected(editor, onSelectImage);
+        },
+        onUpdate: ({ editor = false } = {}) => {
+            if (editor && typeof onUpdate === 'function') onUpdate(editor.getHTML(), editorImages(editor));
+        },
+        onTransaction: ({ editor = false } = {}) => updateControls(editor)
+    });
+
+    wireFormatControls(editor, formatButtons);
+    wireLinkControls(editor, form, linkButton);
+
+    return editor;
+};
+
+const canvasBlob = (canvas, type) => new Promise(resolve => canvas.toBlob(resolve, type, 0.94));
+
+const resizeUpload = async (bitmap, name, type, canvas, context, [max = 0, ...smaller] = []) => {
+    if (!max) return false;
+
+    const { width = 0, height = 0 } = bitmap;
+    const ratio = Math.min(1, max / Math.max(width, height));
+    const targetWidth = Math.max(1, Math.round(width * ratio));
+    const targetHeight = Math.max(1, Math.round(height * ratio));
+
+    canvas.setAttribute('width', String(targetWidth));
+    canvas.setAttribute('height', String(targetHeight));
+
+    if (type === 'image/jpeg') {
+        // eslint-disable-next-line resilient/prefer-safe-transformations -- The canvas context applies its fillStyle during draw.
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, targetWidth, targetHeight);
     }
-  } catch {
+
+    context.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
+
+    const blob = await canvasBlob(canvas, type);
+    const { size = 0 } = blob ?? {};
+
+    if (size && size <= maxImageRequestBytes) return new File([blob], name, { type });
+
+    return resizeUpload(bitmap, name, type, canvas, context, smaller);
+};
+
+const browserUpload = async (file, name, format) => {
+    const bitmap = await createImageBitmap(file);
+
+    try {
+        const canvas = createElement('canvas');
+        const context = canvas.getContext('2d', { alpha: format !== 'jpg' });
+
+        if (!context) return false;
+
+        const type = format === 'jpg' ? 'image/jpeg' : 'image/png';
+
+        return await resizeUpload(bitmap, name, type, canvas, context, [1600, 1200, 900]);
+    } finally {
+        bitmap.close();
+    }
+};
+
+export const prepareImageUpload = async (file, format) => {
+    const { name = '', size = 0 } = file;
+    const needsSmallerUpload = size > maxImageRequestBytes;
+
+    // Some browsers can decode BMP, ICO, or HEIC even when the server cannot.
+    if (!needsSmallerUpload && !/\.(bmp|dib|ico|heic|heif)$/i.test(name)) return file;
+
+    const resized = await browserUpload(file, name, format).catch(() => false);
+
+    if (resized) return resized;
+
     // Let Sharp try the original when the browser cannot decode it.
-  } finally {
-    bitmap?.close();
-  }
-  if (needsSmallerUpload) throw new Error(`This browser could not prepare ${file.name} for upload. Try exporting it as JPG or PNG.`);
-  return file;
-}
+    if (needsSmallerUpload) throw new Error(`This browser could not prepare ${name} for upload. Try exporting it as JPG or PNG.`);
+
+    return file;
+};
