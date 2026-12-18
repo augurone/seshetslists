@@ -1,4 +1,4 @@
-import { Editor } from '@tiptap/core';
+import { Editor, Extension, getHTMLFromFragment, getSchema } from '@tiptap/core';
 import { AllSelection, Selection, TextSelection } from '@tiptap/pm/state';
 import { canSplit } from '@tiptap/pm/transform';
 import StarterKit from '@tiptap/starter-kit';
@@ -6,8 +6,63 @@ import StarterKit from '@tiptap/starter-kit';
 import { createElement, setControlValue } from '../public/dom.js';
 import { maxImageRequestBytes, messageLink } from '../public/message-limits.js';
 import { editorImages, InlineImage } from './inline-image.js';
+import { portableTextToTiptap, tiptapToPortableText } from './portable-text.js';
 
 export { changeImage, insertImages } from './inline-image.js';
+
+const PortableTextKeys = Extension.create({
+    name: 'portableTextKeys',
+    addGlobalAttributes() {
+        return [{
+            types: ['paragraph', 'heading', 'blockquote', 'inlineImage', 'link'],
+            attributes: { portableTextKey: { default: '', rendered: false, parseHTML: () => '', keepOnSplit: false } }
+        }];
+    }
+});
+
+export const messageEditorExtensions = ({ findImage = false, loadImage = false, openSettings = false } = {}) => [
+    StarterKit.configure({
+        heading: { levels: [2, 3] }, code: false, codeBlock: false, horizontalRule: false, dropcursor: false,
+        link: { openOnClick: false, enableClickSelection: true, autolink: true, linkOnPaste: true, defaultProtocol: 'https',
+            isAllowedUri: url => Boolean(messageLink(url)) }
+    }),
+    InlineImage.configure({ findImage, loadImage, openSettings }),
+    PortableTextKeys
+];
+
+const withAvailableImages = (node, findImage) => {
+    const { content = [] } = node;
+
+    if (!content.length) return node;
+
+    const available = content.filter(({ type = '', attrs: { key = '', assetKey = '' } = {} }) => {
+        return type !== 'inlineImage' || Boolean(findImage(assetKey || key));
+    });
+
+    return { ...node, content: available.map(child => withAvailableImages(child, findImage)) };
+};
+
+const editorDocument = (content, findImage) => {
+    const { type = '' } = content ?? {};
+
+    if (type !== 'doc') return portableTextToTiptap(content);
+
+    return typeof findImage === 'function' ? withAvailableImages(content, findImage) : content;
+};
+
+// eslint-disable-next-line resilient/signature-contract-return-consistency -- Tiptap accepts legacy HTML strings and document objects.
+export const messageEditorContent = (content, { findImage = () => true } = {}) => typeof content === 'string' ? content : editorDocument(content, findImage);
+
+export const readPortableText = editor => tiptapToPortableText(editor.getJSON());
+
+export const readPortableDraft = (content, { assetKeys = [] } = {}) => {
+    const schema = getSchema(messageEditorExtensions());
+    const editorContent = portableTextToTiptap(content, { assetKeys });
+    const doc = schema.nodeFromJSON(editorContent);
+    const { content: fragment = {} } = doc;
+
+    return { editorContent, html: getHTMLFromFragment(fragment, schema), inlineImages: editorImages({ state: { doc } }) };
+};
 
 const commands = new Map([
     ['bold', ['bold', 'toggleBold']],
@@ -294,12 +349,8 @@ export const mountMessageEditor = (form, {
 
     const editor = new Editor({
         element: { mount: message },
-        extensions: [StarterKit.configure({
-            heading: { levels: [2, 3] }, code: false, codeBlock: false, horizontalRule: false, dropcursor: false,
-            link: { openOnClick: false, enableClickSelection: true, autolink: true, linkOnPaste: true, defaultProtocol: 'https',
-                isAllowedUri: url => Boolean(messageLink(url)) }
-        }), InlineImage.configure({ findImage, loadImage, openSettings })],
-        content,
+        extensions: messageEditorExtensions({ findImage, loadImage, openSettings }),
+        content: messageEditorContent(content, typeof findImage === 'function' ? { findImage } : {}),
         injectCSS: false,
         editorProps: {
             attributes: {
@@ -315,7 +366,7 @@ export const mountMessageEditor = (form, {
             if (editor) imageSelected(editor, onSelectImage);
         },
         onUpdate: ({ editor = false } = {}) => {
-            if (editor && typeof onUpdate === 'function') onUpdate(editor.getHTML(), editorImages(editor));
+            if (editor && typeof onUpdate === 'function') onUpdate(editor.getHTML(), editorImages(editor), editor.getJSON());
         },
         onTransaction: ({ editor = false } = {}) => updateControls(editor)
     });

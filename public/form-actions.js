@@ -1,13 +1,14 @@
 import { restoreBackupFile } from './backup-restore.js';
 import { createComposeActions } from './compose-actions.js';
 import { purgeDrafts } from './compose-drafts.js';
-import { api, currentListId, state, updateState } from './controller-state.js';
+import { apiPost, apiWrite, currentListId, state, updateState } from './controller-state.js';
 import {
-    body, clearSelection, deliveryProvider, dialog, discardDraft, focusHeading, focusListPanel, loadList, messageEditor, ownerSelection,
+    body, clearSelection, deliveryProvider, dialog, discardDraft, editorModule, focusHeading, focusListPanel, loadList, messageEditor, ownerSelection,
     prepareDraftImage, queueDraftSave, recipientSelection, refreshDashboard, refreshList, refreshOverview, refreshOwner, reviewDialog, say,
-    selectedRecipient, showImageMenu, showQueuedMailing, syncSelection
+    selectedRecipient, showImageMenu, showSendResult, syncSelection
 } from './dashboard.js';
 import { setControlValue } from './dom.js';
+import { adminPath, adminsPath, databasePurgePath, listPath, listsPath, membershipPath, membershipsPath, recipientsPath } from './requests.js';
 
 const adminAssignment = id => ({ admin_id: id === 'owner' ? '' : id });
 
@@ -24,7 +25,7 @@ const ownerEditLists = async ({
         ...(signup ? { public_signup: signup === 'true' } : {}),
         ...(admin ? adminAssignment(admin) : {})
     };
-    const { removed = 0, updated = 0 } = await api('bulk-lists', { data: payload });
+    const { removed = 0, updated = 0 } = await apiPost(`${listsPath}/bulk`, payload);
 
     if (removed) await Promise.all(ids.map(discardDraft));
 
@@ -54,7 +55,7 @@ const importRecipients = async ({ data: { emails: submitted = '', list_id: targe
     const owner = action === 'owner-add-to-list';
     const emails = owner ? ownerSelectedEmails() : submitted;
     const listId = owner ? targetList : currentListId();
-    const { added = 0, existing = 0, inactive = 0 } = await api('import-recipients', { data: { list_id: listId, emails } });
+    const { added = 0, existing = 0, inactive = 0 } = await apiPost(`${membershipsPath(listId)}/import`, { emails });
     const paused = inactive ? ` ${inactive} added with sending turned off.` : '';
 
     dialog.close();
@@ -68,7 +69,9 @@ const saveListForm = async ({ data = {}, form = false } = {}) => {
     const { id: original = '' } = data;
     const control = form.querySelector('[name="public_signup"]');
     const { checked = false } = control;
-    const { id = '' } = await api('save-list', { data: { ...data, public_signup: checked } });
+    const { checked: privateRoster = false } = form.querySelector('[name="roster_private"]');
+    const settings = { ...data, public_signup: checked, roster_private: privateRoster };
+    const { id = '' } = original ? await apiWrite('PUT', listPath(original), settings) : await apiPost(listsPath, settings);
 
     dialog.close();
     await refreshOverview();
@@ -79,12 +82,11 @@ const saveListForm = async ({ data = {}, form = false } = {}) => {
 const saveListTeamForm = async ({ data = {}, form = false } = {}) => {
     const { admin_id: admin = '' } = data;
     const payload = {
-        id: currentListId(),
         coadmins: new FormData(form).getAll('coadmins'),
         ...(Object.hasOwn(data, 'admin_id') ? adminAssignment(admin) : {})
     };
 
-    await api('save-list-team', { data: payload });
+    await apiWrite('PUT', `${listPath(currentListId())}/admins`, payload);
     dialog.close();
     await refreshList();
     focusHeading();
@@ -92,7 +94,7 @@ const saveListTeamForm = async ({ data = {}, form = false } = {}) => {
 };
 
 const deleteListForm = async () => {
-    await api('delete-list', { data: { id: currentListId() } });
+    await apiWrite('DELETE', listPath(currentListId()));
     await discardDraft(currentListId());
     dialog.close();
     await refreshDashboard();
@@ -101,7 +103,7 @@ const deleteListForm = async () => {
 };
 
 const inviteAdminForm = async ({ data = {} } = {}) => {
-    await api('invite-admin', { data });
+    await apiPost(adminsPath, data);
     dialog.close();
     await refreshOwner('admins');
     say('Administrator invitation sent.');
@@ -137,7 +139,9 @@ const promoteMemberForm = async ({ data = {} } = {}) => {
     const member = selectedRecipient(listId ? 'recipients' : 'owner');
 
     try {
-        await api('promote-member', { data });
+        const target = listId ? membershipPath(listId, recipientId) : `${recipientsPath}/${encodeURIComponent(recipientId)}`;
+
+        await apiPost(`${target}/admin-invitation`, data);
     } catch (error) {
         await restartPromotion(listId, recipientId, error);
         throw error;
@@ -162,15 +166,15 @@ const promoteMemberForm = async ({ data = {} } = {}) => {
     say('Administrator invitation sent.');
 };
 
-const removeAdminForm = async ({ data = {} } = {}) => {
-    await api('remove-admin', { data });
+const removeAdminForm = async ({ data: { id = '' } = {} } = {}) => {
+    await apiWrite('DELETE', adminPath(id));
     dialog.close();
     await refreshOwner('admins');
     say('Administrator removed.');
 };
 
 const coownerForm = async ({ data: { admin_id: admin = '' } = {} } = {}) => {
-    await api('set-coowner', { data: adminAssignment(admin) });
+    await apiWrite('PUT', `${adminsPath}/co-owner`, adminAssignment(admin));
     await refreshOwner('admins');
     say('Co-owner updated.');
 };
@@ -181,7 +185,7 @@ const restoreBackupForm = async ({ data: { backup = false } = {}, form = false }
     const progress = form.querySelector('output');
 
     try {
-        const { restored: { lists = 0, recipients = 0, mailings = 0 } = {} } = await restoreBackupFile(backup, api, message => progress.replaceChildren(message));
+        const { restored: { lists = 0, recipients = 0, mailings = 0 } = {} } = await restoreBackupFile(backup, apiWrite, message => progress.replaceChildren(message));
 
         await refreshOwner('lists');
         say(`Restored ${lists} lists, ${recipients} memberships, and ${mailings} mailings.`);
@@ -194,7 +198,7 @@ const purgeDatabaseForm = async ({ data = {}, form = false } = {}) => {
     if (!form) return;
 
     setControlValue(form.querySelector('[name="password"]'), '');
-    await api('purge-database', { data });
+    await apiPost(databasePurgePath, data);
     await purgeDrafts();
     clearSelection('recipients');
     updateState({ list: {} });
@@ -204,14 +208,14 @@ const purgeDatabaseForm = async ({ data = {}, form = false } = {}) => {
 };
 
 const ownerPurgeRecipientsForm = async () => {
-    const { removed = 0 } = await api('purge-recipients', { data: { ids: [...ownerSelection] } });
+    const { removed = 0 } = await apiPost(`${recipientsPath}/purge`, { ids: [...ownerSelection] });
     dialog.close();
     await refreshOwner('recipients');
     say(`${removed} recipient addresses removed.`);
 };
 
 const bulkRemoveForm = async () => {
-    const { removed = 0 } = await api('bulk-remove-recipients', { data: { list_id: currentListId(), ids: [...recipientSelection] } });
+    const { removed = 0 } = await apiPost(`${membershipsPath(currentListId())}/bulk-remove`, { ids: [...recipientSelection] });
     dialog.close();
     await refreshList('recipients');
     focusListPanel();
@@ -220,7 +224,7 @@ const bulkRemoveForm = async () => {
 
 const inviteForm = async ({ data = {} } = {}) => {
     try {
-        await api('invite', { data: { ...data, list_id: currentListId() } });
+        await apiPost(membershipsPath(currentListId()), data);
     } catch (error) {
         await refreshList();
         throw error;
@@ -231,8 +235,8 @@ const inviteForm = async ({ data = {} } = {}) => {
     say(`Invitation accepted by ${deliveryProvider()}.`);
 };
 
-const removeRecipientForm = async ({ data = {} } = {}) => {
-    await api('remove-recipient', { data: { ...data, list_id: currentListId() } });
+const removeRecipientForm = async ({ data: { id = '' } = {} } = {}) => {
+    await apiWrite('DELETE', membershipPath(currentListId(), id));
     dialog.close();
     await refreshList();
     body.querySelector('#list-panel').focus();
@@ -240,8 +244,9 @@ const removeRecipientForm = async ({ data = {} } = {}) => {
 };
 
 const { compose: composeForm, send: sendMailingForm } = createComposeActions({
-    readEditor: () => messageEditor, showImageMenu, prepareDraftImage, queueDraftSave, discardDraft, reviewDialog,
-    say, showQueuedMailing, closeDialog: () => dialog.close()
+    readEditor: () => messageEditor, readContent: editor => editorModule.readPortableText(editor),
+    showImageMenu, prepareDraftImage, queueDraftSave, discardDraft, reviewDialog,
+    say, showSendResult, closeDialog: () => dialog.close()
 });
 
 const dispatchForm = (action, details = {}) => {

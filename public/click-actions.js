@@ -1,13 +1,13 @@
 import { draftFor } from './compose-drafts.js';
-import { api, apiFile, currentListId, state } from './controller-state.js';
+import { apiGetFile, apiPost, apiWrite, currentListId, state } from './controller-state.js';
 import {
-    adminInviteDialog, body, confirmChange, deliveryProvider, dialog, downloadAttachment, downloadBlob, editorModule, findRecipient,
-    focusComposer, focusListPanel, hasMailboxes, importRecipientsDialog, inviteDialog, isOwner, listDialog, loadList, messageEditor,
-    openDialog, openView, ownerAddRecipientsDialog, ownerBulkListsDialog, ownerSelection, purgeDatabaseDialog, recipientSelection,
+    adminInviteDialog, body, confirmChange, copyArchivedMailing, deliveryProvider, dialog, discardDraft, downloadAttachment, downloadBlob, editorModule, findRecipient,
+    focusComposer, focusListPanel, hasMailboxes, importRecipientsDialog, inviteDialog, isOwner, listDialog, loadEarlierMailings, loadList, messageEditor,
+    openDialog, ownerAddRecipientsDialog, ownerBulkListsDialog, ownerSelection, purgeDatabaseDialog, recipientSelection,
     refreshList, refreshOverview, refreshOwner, removeDialog, say, selectedMember, selectedPendingRecipients, selectionInputs, setSelection, showAddresses,
-    showLogin, showQueuedMailing, syncSelection
+    showLogin, showSendResult, syncSelection
 } from './dashboard.js';
-import { copyMessageDraft } from './sent-images.js';
+import { adminsPath, backupExportPath, listPath, mailingPath, membershipPath, membershipsPath, recoveryLogExportPath, sessionPath } from './requests.js';
 import { danger, dialogFormActions, escape, formStack } from './ui.js';
 
 const selectAll = ({ id: scope = '', action = '' } = {}) => {
@@ -46,7 +46,7 @@ const editListCommand = () => {
 };
 
 const duplicateListCommand = async () => {
-    const result = await api('duplicate-list', { data: { id: currentListId() } });
+    const result = await apiPost(`${listPath(currentListId())}/duplicate`);
     const { id: copy = '' } = result;
 
     await refreshOverview();
@@ -90,7 +90,7 @@ const resendAdminCommand = async ({ id = '' } = {}) => {
 
     const { name = '', email = '' } = account;
 
-    await api('invite-admin', { data: { name, email } });
+    await apiPost(adminsPath, { name, email });
     await refreshOwner();
     say('Administrator invitation sent.');
 };
@@ -110,7 +110,7 @@ const removeAdminCommand = ({ id = '' } = {}) => {
 };
 
 const exportBackupCommand = async () => {
-    downloadBlob(await apiFile('export-backup'), 'seshets-lists-backup.json');
+    downloadBlob(await apiGetFile(backupExportPath), 'seshets-lists-backup.json');
 };
 
 const purgeDatabaseCommand = () => {
@@ -118,7 +118,7 @@ const purgeDatabaseCommand = () => {
 };
 
 const exportRecoveryLogCommand = async () => {
-    downloadBlob(await apiFile('export-recovery-log'), 'seshets-lists-recovery-log.json');
+    downloadBlob(await apiGetFile(recoveryLogExportPath), 'seshets-lists-recovery-log.json');
 };
 
 const ownerEditListsCommand = async () => {
@@ -185,7 +185,7 @@ const approveMembershipCommand = async ({ id = '' } = {}) => {
 
     if (status !== 'pending') return;
 
-    await api('approve-membership', { data: { list_id: currentListId(), id } });
+    await apiPost(`${membershipPath(currentListId(), id)}/approve`);
     await refreshList('recipients');
     focusListPanel();
     say(`Membership approved for ${email}.`);
@@ -196,7 +196,7 @@ const resendPromotionCommand = async ({ id = '' } = {}) => {
 
     if (!recipient) return;
 
-    await api('resend-promotion', { data: { list_id: currentListId(), recipient_id: id } });
+    await apiPost(`${membershipPath(currentListId(), id)}/admin-invitation/resend`);
     say('Administrator invitation sent.');
 };
 
@@ -232,7 +232,7 @@ const sendInvitations = async (pending, listId, total, progress = { accepted: 0,
     say(`Sending invitation ${accepted + failures.length + 1} of ${total}…`, true);
 
     try {
-        await api('invite', { data: { list_id: listId, email } });
+        await apiPost(membershipsPath(listId), { email });
     } catch (error) {
         const { status = 0, message = '' } = error;
 
@@ -270,7 +270,7 @@ const copyMailingCommand = async () => {
 
     if (!id) return;
 
-    await openView('compose', copyMessageDraft(mailing));
+    await copyArchivedMailing(mailing);
     body.querySelector('[name="subject"]').focus();
 };
 
@@ -283,12 +283,15 @@ const detachImageCommand = () => {
 };
 
 const resumeCommand = async ({ id = '' } = {}) => {
-    await api('resume-mailing', { data: { id } });
-    await showQueuedMailing(id);
+    const listId = currentListId();
+    const result = await apiWrite('POST', `${mailingPath(listId, id)}/resume`);
+
+    await discardDraft(listId, id);
+    await showSendResult(result);
 };
 
 const logoutCommand = async () => {
-    await api('logout', { data: {} });
+    await apiWrite('DELETE', sessionPath);
     say('');
     showLogin('', true);
 };
@@ -325,6 +328,7 @@ const dispatchCommand = (action, details = {}) => {
         case 'bulk-invite': return bulkInviteCommand();
         case 'download-attachment': return downloadAttachmentCommand(details);
         case 'copy-mailing': return copyMailingCommand();
+        case 'earlier-mailings': return loadEarlierMailings();
         case 'detach-image': return detachImageCommand();
         case 'resume': return resumeCommand(details);
         case 'logout': return logoutCommand();

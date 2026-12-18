@@ -22,7 +22,29 @@ export const updateDraft = (draft, changes = {}) => {
 };
 
 export const imageKey = ({ key = '', id = '' } = {}) => key || id;
-export const activeImages = ({ attachments = [], inlineImages = new Map() } = {}) => attachments.filter(file => inlineImages.has(imageKey(file)));
+const placementAsset = ([key = '', { assetKey = '' } = {}] = []) => assetKey || key;
+
+export const activeImages = ({ attachments = [], inlineImages = new Map() } = {}) => {
+    const keys = new Set([...inlineImages].map(placementAsset));
+
+    return attachments.filter(file => keys.has(imageKey(file)));
+};
+
+export const draftImage = ({ attachments = [], inlineImages = new Map() } = {}, placement = '') => {
+    const settings = inlineImages.get(placement);
+
+    if (!settings) return false;
+
+    const key = placementAsset([placement, settings]);
+
+    return attachments.find(file => imageKey(file) === key) || false;
+};
+
+const savedPlacements = (images, attachments) => {
+    const keys = new Set(attachments.map(imageKey));
+
+    return new Map([...images].filter(placement => keys.has(placementAsset(placement))));
+};
 
 export const preferredFormat = (type = '', name = '') => type === 'image/jpeg' || /\.jpe?g$/i.test(name) ? 'jpg' : 'png';
 export const reviewedUpload = ({ prepared = false, format = '' } = {}) => {
@@ -51,18 +73,18 @@ const draftTemplate = (html, images) => {
 export const recoverDraft = async (key = []) => {
     const stored = await readStoredDraft(key).catch(() => false);
     const edit = readDraftEdit(key);
-    const { id = '', subject = '', html = '', images = [], excludedRecipientIds = [] } = edit;
+    const { id = '', subject = '', html = '', editorContent = {}, images = [], excludedRecipientIds = [] } = edit;
 
     if (!Object.hasOwn(edit, 'subject')) return stored || {};
 
     const saved = stored ? stored : {};
     const { id: savedId = '', attachments: savedAttachments = [] } = saved;
     const editImages = new Map(images);
-    const attachments = savedId === id ? savedAttachments.filter(file => editImages.has(imageKey(file))) : [];
-    const inlineImages = new Map(attachments.map(file => [imageKey(file), editImages.get(imageKey(file))]));
+    const attachments = savedId === id ? activeImages({ attachments: savedAttachments, inlineImages: editImages }) : [];
+    const inlineImages = savedPlacements(editImages, attachments);
     const { innerHTML: markup = '' } = draftTemplate(html, inlineImages);
 
-    return { id, subject, html: markup, attachments, inlineImages, excludedRecipientIds };
+    return { id, subject, html: markup, editorContent, attachments, inlineImages, excludedRecipientIds };
 };
 
 export const restoreDraft = async (key = []) => {
@@ -80,9 +102,10 @@ const persistentAttachment = (file) => {
 
     if (!prepared && !reuseSavedImage(file)) return [];
 
-    const { id = '', key = '', name = '', type = '', size = 0, format = '' } = file;
+    const { id = '', key = '', name = '', type = '', size = 0, format = '', list_id: listId = '', mailing_id: mailingId = '' } = file;
+    const source = listId && mailingId ? { list_id: listId, mailing_id: mailingId } : {};
 
-    if (!prepared) return [{ id, key, name, type, size, format }];
+    if (!prepared) return [{ id, key, name, type, size, format, ...source }];
 
     const { file: blob = false } = prepared;
 
@@ -90,18 +113,18 @@ const persistentAttachment = (file) => {
 
     const { size: optimizedSize = size } = blob;
 
-    return [{ id, key, name, type, size: optimizedSize, format, file: blob, prepared }];
+    return [{ id, key, name, type, size: optimizedSize, format, file: blob, prepared, ...source }];
 };
 
 const draftSnapshot = (draft) => {
-    const { id = '', subject = '', html = '', inlineImages: images = new Map(), excludedRecipientIds = [] } = draft;
+    const { id = '', subject = '', html = '', editorContent = {}, inlineImages: images = new Map(), excludedRecipientIds = [] } = draft;
     const attachments = activeImages(draft).flatMap(persistentAttachment);
-    const inlineImages = new Map(attachments.map(file => [imageKey(file), images.get(imageKey(file))]));
+    const inlineImages = savedPlacements(images, attachments);
     const { innerHTML: markup = '', content: { textContent = '' } = {} } = draftTemplate(html, inlineImages);
 
     if (!subject.trim() && !textContent.trim() && !attachments.length) return {};
 
-    return { id, subject, html: markup, attachments, inlineImages, excludedRecipientIds };
+    return { id, subject, html: markup, editorContent, attachments, inlineImages, excludedRecipientIds };
 };
 
 const cancelDraftSave = () => {
@@ -130,8 +153,7 @@ export const flushDraftSave = async () => {
 
     const snapshot = draftSnapshot(draft);
     const { attachments = [] } = snapshot;
-    const { inlineImages = new Map() } = draft;
-    const unsavedImages = attachments.length < inlineImages.size;
+    const unsavedImages = attachments.length < activeImages(draft).length;
 
     try {
         await (Object.hasOwn(snapshot, 'subject') ? writeStoredDraft(key, snapshot) : deleteStoredDraft(key));
@@ -150,26 +172,29 @@ export const scheduleDraftSave = ({ key = [], draft = {}, status = false } = {})
 
     cancelDraftSave();
 
-    const { id = '', subject = '', html = '', inlineImages = new Map(), excludedRecipientIds = [] } = draft;
+    const { id = '', subject = '', html = '', editorContent = {}, inlineImages = new Map(), excludedRecipientIds = [] } = draft;
     const draftId = id || crypto.randomUUID();
 
     if (!id) updateDraft(draft, { id: draftId });
 
-    const revision = writeDraftEdit(key, { id: draftId, subject, html, images: [...inlineImages], excludedRecipientIds });
+    const revision = writeDraftEdit(key, { id: draftId, subject, html, editorContent, images: [...inlineImages], excludedRecipientIds });
 
     pendingSave = { draft, key, revision, status, timer: setTimeout(() => { void flushDraftSave(); }, 300) };
 };
 
-export const discardDraft = async (key = []) => {
+export const discardDraft = async (key = [], matchingId = '') => {
     const [, listId = ''] = key;
-    const { key: [, pendingList = ''] = [] } = pendingSave ? pendingSave : {};
+    const { key: [, pendingList = ''] = [], draft: pendingDraft = {} } = pendingSave ? pendingSave : {};
+    const matches = ({ id = '' } = {}) => !matchingId || matchingId === id;
 
-    if (pendingList === listId) cancelDraftSave();
+    if (pendingList === listId && matches(pendingDraft)) cancelDraftSave();
 
     // eslint-disable-next-line resilient/prefer-safe-transformations -- Discarding a draft removes its live editor record from the private registry.
-    drafts.delete(listId);
-    clearDraftEdit(key);
-    await deleteStoredDraft(key).catch(() => false);
+    if (matches(findDraft(listId))) drafts.delete(listId);
+
+    if (matches(readDraftEdit(key))) clearDraftEdit(key);
+
+    await deleteStoredDraft(key, matchingId).catch(() => false);
 };
 
 export const purgeDrafts = async () => {
@@ -179,54 +204,38 @@ export const purgeDrafts = async () => {
     await clearStoredDrafts().catch(() => false);
 };
 
-const renumberInlineImages = (html, positions) => {
-    const template = parseMarkup(html);
-    const { content = false } = template;
-    const nodes = content ? Array.from(content.querySelectorAll('img[data-image]')) : [];
-
-    nodes.forEach((image) => {
-        const { dataset: { image: key = '' } = {} } = image;
-
-        if (!positions.has(key)) throw new Error('An inline image is missing. Remove it or insert the image again.');
-
-        image.setAttribute('data-image', positions.get(key));
-    });
-
-    const { innerHTML = '' } = template;
-
-    return innerHTML;
-};
-
-export const draftMailingContent = ({ html = '', ...draft } = {}) => {
+export const reviewAttachments = (draft) => {
     const images = activeImages(draft);
     const reused = images.filter(reuseSavedImage);
     const uploaded = images.filter(file => !reuseSavedImage(file));
-    const ordered = [...reused, ...uploaded];
-    const positions = new Map(ordered.map((file, index) => [imageKey(file), String(index)]));
+    const prepared = uploaded.map((file) => {
+        const upload = reviewedUpload(file);
 
-    return { html: renumberInlineImages(html, positions), reused, uploaded };
+        if (!upload) throw new Error('Review the images before sending.');
+
+        return upload;
+    });
+    const assets = [
+        ...reused.map(({ id = '', ...file }) => ({ key: imageKey({ id, ...file }), attachment_id: id })),
+        ...uploaded.map((file, uploadIndex) => {
+            const { proof = '' } = prepared.at(uploadIndex);
+
+            return { key: imageKey(file), upload_index: uploadIndex, proof };
+        })
+    ];
+
+    return { assets, images: [...reused, ...uploaded], files: prepared.map(({ file = false }) => file) };
 };
 
-export const mailingPayload = (draft, { listId = '', recipientIds = [] } = {}) => {
+export const mailingPayload = (message, files, recipientIds) => {
+    const payload = { ...message, audience: { mode: 'selected', recipient_ids: recipientIds } };
+
+    if (!files.length) return payload;
+
     const data = new FormData();
-    const { id = '', subject = '' } = draft;
-    const { html: markup = '', reused = [], uploaded = [] } = draftMailingContent(draft);
-    const proofs = uploaded.map((file) => {
-        const prepared = reviewedUpload(file);
 
-        if (!prepared) throw new Error('Review the images before sending.');
-
-        const { file: blob = false, proof = '' } = prepared;
-
-        data.append('images', blob);
-
-        return proof;
-    });
-    const attachmentIds = reused.map(({ id: attachmentId = '' } = {}) => attachmentId);
-
-    data.append('message', JSON.stringify({
-        id, list_id: listId, subject, html: markup, image_proofs: proofs, attachment_ids: attachmentIds, recipient_ids: recipientIds
-    }));
+    data.append('message', JSON.stringify(payload));
+    files.forEach(file => data.append('images', file));
 
     return data;
 };

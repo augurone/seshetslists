@@ -83,7 +83,7 @@ Use Node.js **22.13.0** with `npm ci`. Run `npm run lint` to check Resilient dia
 
 1. Create a sending mailbox with your mail provider. Add its email address and SMTP password to `MAIL_SENDERS`, a JSON object. The From address doubles as the SMTP username.
 2. Create a forwarding address with your provider and point it at the inbox that handles replies. Add the address to `MAIL_REPLY_FORWARDERS`, a JSON array.
-3. Set `MAIL_TRANSPORT=smtp`. In a local environment file, wrap the JSON values in single quotes. In Vercel, paste the raw JSON into the value field and mark `MAIL_SENDERS` as Sensitive. [Vercel sensitive variables](https://vercel.com/docs/environment-variables/sensitive-environment-variables)
+3. Set `MAIL_TRANSPORT=smtp`. In a local environment file, wrap the JSON values in single quotes. In Vercel, paste the raw JSON into the value field and choose the **Secret** type for `MAIL_SENDERS`. [Vercel variable types](https://vercel.com/changelog/environment-variables-now-use-config-and-secret-types)
 4. Restart the local server or redeploy the Vercel environment. As an app owner, open **System Settings → Mail transport** to check the delivery mode, host, port, and encryption. Invite an inbox you control, confirm, send a test message, and reply to check forwarding.
 
 ```dotenv
@@ -113,6 +113,7 @@ If you already have `DREAMHOST_SENDERS` and `DREAMHOST_REPLY_FORWARDERS`, copy t
 - **Add recipient** sends an invitation that gives the recipient up to seven days to confirm. **Import emails** accepts comma- or newline-separated addresses and creates pending memberships. Select pending recipients and choose **Send invitations** to invite them.
 - Use the **Approve membership** checkmark in the list’s **Recipients** tab when the recipient has already given you permission to add them. The primary owner and co-owner can approve pending imports, invitations, and public signups. Approval uses the same membership record and sends no email. Any existing confirmation link becomes a read-only **Subscription approved by admin** page. The invitation’s unsubscribe link continues to work.
 - Public signups are off by default. To open a list, enable **Allow public signups** and use **Signup link & QR** to copy its form URL or download the QR as a PNG. Public signup sends a confirmation email. Unconfirmed public signups release their spot seven days after their latest invitation. Turning signups off closes the form, including for existing QR codes.
+- Turn on **Hide recipient roster** in List settings to restrict recipient details to the list admin, co-admins, and instance owners. Other administrators can still see the list and its aggregate count. Existing lists keep their roster visibility until this setting is enabled.
 - A list has **93 active sending spots**. Additional recipients start with sending off and stay on the roster. Use the **Sending** checkbox to pause or reactivate them. Pausing also skips any waiting deliveries to that recipient. The roster flags when more than 93 are active, and **Review & send** blocks sends to more than 93 confirmed addresses.
 - Each membership is confirmed separately. **Owner → Recipients** links to each list where the address is confirmed. **Remove** and **Remove selected** remove memberships from the current list. A personal unsubscribe link lets a recipient leave one list or delete their address and leave all lists. Mailing totals retain anonymous delivery records.
 
@@ -146,32 +147,17 @@ Pages request that search engines keep them out of results. Public signup and pr
 
 ## Deploy to Vercel
 
-1. Import the repository with the **Other** framework preset and the repository root as **Root Directory**. The project pins local Node.js to **22.13.0**. Vercel uses its managed **22.x** runtime for builds and functions. [Vercel build configuration](https://vercel.com/docs/builds/configure-a-build) · [Vercel Node.js versions](https://vercel.com/docs/functions/runtimes/node-js/node-js-versions)
-2. Add Turso Cloud and connect a separate named database to each environment. Give each build a database token that can apply schema updates. [Turso Cloud on Vercel](https://vercel.com/marketplace/tursocloud/database)
-3. Set the applicable [environment variables](#environment-variables) for **Preview** and **Production**. Enable **System Environment Variables** for automatic app URLs. An explicit `APP_ORIGIN` overrides the generated origin. [Vercel system environment variables](https://vercel.com/docs/environment-variables/system-environment-variables)
-4. Deploy and read the schema check in Build Logs. Open `/api/mail?action=session` while signed out. A working API returns `{"signed_in":false}`. Then sign in and [verify mail delivery](#mail-setup). Recipients need to be able to open signup, confirmation, and unsubscribe links. [Vercel Deployment Protection](https://vercel.com/docs/deployment-protection#standard-protection)
+### GitHub setup
 
-### Keep Preview data across builds
+1. Push the project to a GitHub repository with `main` as the default branch.
+2. The [included GitHub Action](.github/workflows/seshets-lists-vercel.yml) is optional. For manual Production deploys, add `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`, and `VERCEL_TOKEN` as secrets in **Settings → Environments → production** after creating the Vercel project. Then run **Actions → Deploy Seshet's Lists to Vercel → Run workflow** on `main`.
 
-In Vercel, open **Storage → your Preview Turso database → Projects** and edit the project connection. Select **Preview** under **Environments** and clear **Preview** under **Create database branch for deployment**. After redeploying, check that `Checking Turso schema on …` shows the same hostname on successive Preview builds and a different hostname in Production. [Vercel deployment integration actions](https://vercel.com/docs/integrations/install-an-integration/product-integration#use-deployment-integration-actions)
+### Vercel setup
 
-If an older Preview deployment has data you want to keep, export a backup from that deployment before switching. Restore it into the empty persistent Preview database. Use `MAIL_TRANSPORT=preview` to test with logged email or set up a dedicated Preview mailbox for live tests with a separate quota.
-
-### Schema checks
-
-`npm run build:vercel` runs lint first in Preview and Production. After it passes, the build runs `npm run db:setup` and compiles the application. When the schema matches, setup only reads it and logs `Turso schema is up to date.` If objects are missing, setup rechecks under a write lock, adds the tables and indexes, and validates their definitions before committing. It retries brief write contention. A changed definition stops the build and names the objects that need an explicit migration.
-
-With Vercel system variables enabled, setup rejects a Turso branch named for the current deployment. Local SQLite applies the schema at startup.
-
-### Background mail delivery
-
-Preview and Production use Vercel Queues to run delivery batches. Each delayed batch gets a fresh queue message. Turso tracks deliveries, and the worker checks that the administrator who queued the mailing still manages the list before sending. A quota pause or temporary SMTP deferral gets one automatic retry after 60 minutes. A repeated stall, an unknown delivery outcome, or a permanent SMTP policy refusal pauses the mailing for review in **Activity**. A current list manager can then resume the waiting deliveries. For local development, the running Node.js server processes the same batches after the tab closes. [Vercel Queues](https://vercel.com/docs/queues)
-
-The first deployment with sender tracking pauses older jobs whose initiating administrator was never recorded. A list manager can resume their waiting deliveries from **Activity**.
-
-### Deploy from GitHub
-
-To use **Actions → Deploy Seshet's Lists to Vercel**, set `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`, and `VERCEL_TOKEN` in GitHub’s `production` environment. The workflow starts the build in Vercel, which supplies its own Turso credentials. [Vercel CLI authentication](https://vercel.com/docs/cli/global-options)
+1. **Import the GitHub repo.** Choose **Add New → Project**. Use **Other**, the repository root, and Node.js **22.x**. Set `main` as the Production branch. Pushes to other branches deploy to Preview. [Vercel for GitHub](https://vercel.com/docs/git/vercel-for-github)
+2. **Connect Turso Cloud.** Attach one persistent database to **Production** and a separate one to **Preview**. Turn off **Create database branch for deployment** on the Preview connection. Turso supplies `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` in each environment. [Turso Cloud on Vercel](https://vercel.com/marketplace/tursocloud)
+3. **Set environment variables.** Enable **System Environment Variables** and add separate `ADMIN_PASSWORD` and `APP_SECRET` values for Production and Preview. Set `MAIL_TRANSPORT=preview` in Preview and follow [Mail setup](#mail-setup) for live mail. See [Environment variables](#environment-variables) for value requirements.
+4. **Redeploy both environments.** Confirm the build logs show different Turso hostnames and open the app in each environment.
 
 ## Environment variables
 
@@ -190,13 +176,15 @@ Use [`.env.example`](.env.example) as the template. `npm run dev` and `vercel de
 | `MAIL_SENDERS`, `MAIL_REPLY_FORWARDERS` | JSON object of sender passwords and JSON array of reply addresses. See [Mail setup](#mail-setup). |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY` | Optional overrides for [SMTP settings](#use-another-smtp-server). |
 
-Store `ADMIN_PASSWORD`, `APP_SECRET`, `TURSO_AUTH_TOKEN`, and `MAIL_SENDERS` as Sensitive variables on Vercel. Use a distinct database URL and token for each environment. [Vercel sensitive variables](https://vercel.com/docs/environment-variables/sensitive-environment-variables)
+Use the **Secret** type for `ADMIN_PASSWORD`, `APP_SECRET`, and `MAIL_SENDERS` on Vercel. If you supply a Turso token manually, use **Secret** for `TURSO_AUTH_TOKEN` as well. Use a distinct database URL and token for each environment. [Vercel variable types](https://vercel.com/changelog/environment-variables-now-use-config-and-secret-types)
 
 ## Backup and restore
 
 - **Back up.** Open **Owner → Backup** to download a JSON snapshot of lists, recipients, admin password hashes, images, and delivery history. Keep it private. Environment settings, mailbox passwords, the owner password, and temporary account links stay outside the backup.
 - **Restore.** Use **Owner → Backup** to restore a snapshot of up to 64 MiB into an empty database. The upload runs in batches and the restore commits in one transaction. Keep the original `APP_SECRET` if you need previously issued subscription links to keep working.
 - **Purge.** The primary owner can use **Purge database** and confirm with the current owner password. This clears app records, including admins, the co-owner slot, and recovery logs, from the database connected to that deployment. The owner can sign back in with the configured password and restore a backup.
+
+If an older Preview deployment has data you want to keep, export a backup from that deployment before switching databases. Restore it into the empty persistent Preview database.
 
 For larger backups, point `.env.production` at the empty hosted database and run the restore command. To restore to a new local SQLite file, configure `.env.local` and append `--local`.
 
@@ -209,3 +197,17 @@ npm run db:restore -- /path/to/seshets-lists-backup.json
 `npm run dev`, `npm run demo`, and `npm run build` compile Tailwind and bundle the editor. While developing, run `npm run css -- --watch` or `npm run editor -- --watch` in a second terminal to rebuild the asset you’re editing. The theme lives in [`styles/tailwind.css`](styles/tailwind.css) and shared image defaults live in [`public/image-defaults.js`](public/image-defaults.js).
 
 [`vercel.json`](vercel.json) sets `NODE_OPTIONS=--experimental-require-module` so the HTML sanitizer can load its parser in the Vercel function. [Vercel Node.js runtime options](https://vercel.com/docs/functions/runtimes/node-js/advanced-node-configuration)
+
+### Schema checks
+
+`npm run build:vercel` runs lint first in Preview and Production. After it passes, the build runs `npm run db:setup` and compiles the application. When the schema matches, setup only reads it and logs `Turso schema is up to date.` If objects are missing, setup rechecks under a write lock, adds the tables and indexes, and validates their definitions before committing. It retries brief write contention. A changed definition stops the build and names the objects that need an explicit migration.
+
+With Vercel system variables enabled, setup rejects a Turso branch named for the current deployment. Local SQLite applies the schema at startup.
+
+### Background mail delivery
+
+Preview and Production use Vercel Queues to run delivery batches. Each delayed batch gets a fresh queue message. Turso tracks deliveries, and the worker checks that the administrator who queued the mailing still manages the list before sending. A quota pause or temporary SMTP deferral gets one automatic retry after 60 minutes. A repeated stall, an unknown delivery outcome, or a permanent SMTP policy refusal pauses the mailing for review in **Activity**. A current list manager can then resume the waiting deliveries. For local development, the running Node.js server processes the same batches after the tab closes. [Vercel Queues](https://vercel.com/docs/queues)
+
+The dashboard links to the latest mailing needing attention on each list you manage. It flags paused mailings and mailings saved more than five minutes ago that are still waiting to be queued. **Resume sending** works through the waiting deliveries. An unknown outcome calls for checking the sending mailbox before deciding whether to send that copy again.
+
+The first deployment with sender tracking pauses older jobs whose initiating administrator was never recorded. A list manager can resume their waiting deliveries from **Activity**.

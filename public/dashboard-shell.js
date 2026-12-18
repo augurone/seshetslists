@@ -1,4 +1,21 @@
-import { activeCountLabel, brand, escape, heading, menuStrip, navItem, plus, primary, quiet } from './ui.js';
+import { activeCountLabel, activityRoute, brand, escape, heading, menuStrip, navItem, notice, plus, primary, quiet, textLink } from './ui.js';
+
+const mailingNotices = (lists) => {
+    const stalled = lists.filter(({ attention_mailing_id: id = '' }) => id);
+
+    if (!stalled.length) return '';
+
+    const links = stalled.map(({ id = '', name = '', attention_mailing_id: mailingId = '' }) => {
+        const href = activityRoute(escape(id), escape(mailingId));
+
+        return `<li><a class="${textLink} inline-flex min-h-8 items-center" href="/${href}">${escape(name)}</a></li>`;
+    });
+
+    return `<section aria-labelledby="mailing-notices-title" class="${notice} mt-0 mb-5">
+      <h2 id="mailing-notices-title" class="font-semibold">Mailings needing attention</h2>
+      <ul role="list" class="mt-1 flex flex-wrap gap-x-4 gap-y-1">${links.join('')}</ul>
+    </section>`;
+};
 
 export const publicCardMarkup = (title, content = '') => `<header class="mx-auto flex max-w-6xl items-center px-5 py-6 sm:px-8 sm:py-8">${brand}</header>
     <main id="main-content" tabindex="-1" class="mx-auto mt-6 mb-14 grid
@@ -37,5 +54,6 @@ export const dashboardMarkup = ({
       ${preview ? '<p class="px-2 text-xs font-medium text-slate lg:mt-3">Mail preview is on</p>' : ''}
     </nav>
     <main id="main-content" tabindex="-1" class="mx-4 min-w-0 sm:mx-8 lg:col-start-4 lg:row-start-2 lg:mx-0${showingAddresses || (!showingOwner && !selected) ? ' pt-16' : ''}">
+      ${mailingNotices(lists)}
       ${content}
     </main>`;

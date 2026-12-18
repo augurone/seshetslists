@@ -1,4 +1,4 @@
-import { requestFile, requestJson, requestPreparedImage } from './requests.js';
+import { prepareImagePath, requestFile, requestJson, requestPreparedImage } from './requests.js';
 import { publicLocation } from './subscriber-views.js';
 
 export const route = publicLocation(location);
@@ -37,6 +37,9 @@ export const clearSession = () => {
     sessionStorage.removeItem(sessionKey);
 };
 
-export const api = (action, input = {}) => requestJson({ action, origin, bearer, ...input });
+export const apiGet = (path, params = {}) => requestJson({ path, params, origin, bearer });
+export const apiPost = (path, data = {}) => requestJson({ path, origin, bearer, data });
+export const apiWrite = (method, path, data = {}) => requestJson({ method, path, origin, bearer, ...(Object.keys(data).length ? { data } : {}) });
 export const apiFile = (action, input = {}) => requestFile({ action, origin, bearer, ...input });
-export const prepareImageRequest = data => requestPreparedImage({ origin, bearer, data });
+export const apiGetFile = path => requestFile({ path, origin, bearer });
+export const prepareImageRequest = (listId, data) => requestPreparedImage({ path: prepareImagePath(listId), origin, bearer, data });

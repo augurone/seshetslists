@@ -1,4 +1,4 @@
-import { preferredFormat } from './compose-drafts.js';
+import { imageKey, preferredFormat } from './compose-drafts.js';
 import { createElement, parseMarkup } from './dom.js';
 import { imageContentClasses, imageDisplayWidth, imageSettings } from './image-defaults.js';
 import { messageLink } from './message-limits.js';
@@ -108,19 +108,20 @@ export const createMessageImagePreviews = () => {
     return { load, release };
 };
 
-const unplacedImage = (images, { id = '' } = {}) => {
-    if (images.has(id)) return [];
+const unplacedImage = (images, file) => {
+    const key = imageKey(file);
 
-    const image = createElement('img', { 'data-image': id, alt: '' });
+    if (images.has(key)) return [];
+
+    const image = createElement('img', { 'data-image': key, alt: '' });
     const block = createElement('p', {}, [image]);
 
-    return [[id, { alt: '', href: '', ...imageSettings() }, block]];
+    return [[key, { alt: '', href: '', ...imageSettings() }, block]];
 };
 
-export const copyMessageDraft = ({ subject = '', body = '', html, attachments: saved = [] } = {}) => {
-    const template = parseMarkup(html ?? legacyMarkup(body));
+const copyLegacyDraft = ({ subject = '', markup: source = '', attachments = [] } = {}) => {
+    const template = parseMarkup(source);
     const { content = false, innerHTML: originalMarkup = '' } = template;
-    const attachments = saved.map(({ type = '', name = '', ...file } = {}) => ({ ...file, type, name, format: preferredFormat(type, name) }));
     const positions = new Map(attachments.map((file) => {
         const { position = -1 } = file;
 
@@ -130,6 +131,7 @@ export const copyMessageDraft = ({ subject = '', body = '', html, attachments: s
     if (!content) return { subject, html: originalMarkup, attachments, inlineImages: new Map(), selectedImage: '' };
 
     const nodes = Array.from(content.querySelectorAll('img[data-image]'));
+    const referenced = new Set();
     const placed = nodes.flatMap((image) => {
         const { dataset: { image: position = '' } = {}, alt = '' } = image;
         const file = positions.get(position);
@@ -140,14 +142,19 @@ export const copyMessageDraft = ({ subject = '', body = '', html, attachments: s
             return [];
         }
 
-        const { id = '' } = file;
+        const assetKey = imageKey(file);
+        const key = referenced.has(assetKey) ? crypto.randomUUID() : assetKey;
 
-        image.setAttribute('data-image', id);
+        image.setAttribute('data-image', key);
 
-        return [[id, { alt, ...readImageSettings(image) }]];
+        if (key !== assetKey) image.setAttribute('data-asset', assetKey);
+
+        // eslint-disable-next-line resilient/prefer-safe-transformations -- Track which files are already placed as legacy HTML is read in order.
+        referenced.add(assetKey);
+
+        return [[key, { assetKey, alt, ...readImageSettings(image) }]];
     });
-    const inlineImages = new Map(placed);
-    const appended = attachments.flatMap(file => unplacedImage(inlineImages, file));
+    const appended = attachments.flatMap(file => unplacedImage(referenced, file));
 
     appended.forEach(([, , block = false] = []) => {
         if (block) content.append(block);
@@ -158,4 +165,22 @@ export const copyMessageDraft = ({ subject = '', body = '', html, attachments: s
     const { innerHTML: markup = originalMarkup } = template;
 
     return { subject, html: markup, attachments, inlineImages: settings, selectedImage };
+};
+
+export const copyMessageDraft = ({ subject = '', body = '', html = false, content = {}, attachments: saved = [] } = {}, readPortable) => {
+    const attachments = saved.map(({ type = '', name = '', ...file } = {}) => ({ ...file, type, name, format: preferredFormat(type, name) }));
+
+    if (!Object.keys(content ?? {}).length) return copyLegacyDraft({ subject, markup: typeof html === 'string' ? html : legacyMarkup(body), attachments });
+
+    const assetKeys = attachments.map(imageKey);
+    const { html: markup = '', editorContent = {}, inlineImages = new Map() } = readPortable(content, { assetKeys });
+    const available = new Set(assetKeys);
+
+    if ([...inlineImages].some(([key = '', { assetKey = '' } = {}] = []) => !available.has(assetKey || key))) {
+        throw new Error('An inline image is missing from this mailing. The draft could not be created.');
+    }
+
+    const [selectedImage = ''] = inlineImages.keys();
+
+    return { subject, editorContent, html: markup, attachments, inlineImages, selectedImage };
 };

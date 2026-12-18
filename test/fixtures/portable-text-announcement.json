@@ -1,0 +1,80 @@
+{
+  "format": "portable-text",
+  "schema_version": 1,
+  "blocks": [
+    {
+      "_type": "block", "_key": "heading", "style": "h2", "markDefs": [],
+      "children": [{ "_type": "span", "text": "December meeting", "marks": [] }]
+    },
+    {
+      "_type": "block", "_key": "intro", "style": "normal",
+      "markDefs": [{ "_type": "link", "_key": "agenda", "href": "https://events.example.test/agenda" }],
+      "children": [
+        { "_type": "span", "text": "Doors open at seven.\n", "marks": [] },
+        { "_type": "span", "text": "Read the\nagenda", "marks": ["strong", "agenda"] },
+        { "_type": "span", "text": " before arriving.\n\n", "marks": [] },
+        {
+          "_type": "image", "_key": "poster-inline",
+          "asset": { "_type": "reference", "_ref": "poster-asset-a8" },
+          "alt": "Meeting poster", "href": "https://events.example.test/poster",
+          "alignment": "right", "wrap": true, "dimension": "width", "size": 224
+        },
+        { "_type": "span", "text": "Bring a notebook.", "marks": ["em", "underline", "strike-through"] }
+      ]
+    },
+    {
+      "_type": "block", "_key": "empty", "style": "normal", "markDefs": [],
+      "children": [{ "_type": "span", "text": "", "marks": [] }]
+    },
+    {
+      "_type": "block", "_key": "short-quote", "style": "blockquote", "markDefs": [],
+      "children": [{ "_type": "span", "text": "All are welcome.", "marks": [] }]
+    },
+    {
+      "_type": "quote", "_key": "host-quote",
+      "blocks": [
+        {
+          "_type": "block", "_key": "host-heading", "style": "h3", "markDefs": [],
+          "children": [{ "_type": "span", "text": "From the hosts", "marks": [] }]
+        },
+        {
+          "_type": "block", "_key": "host-note", "style": "normal", "markDefs": [],
+          "children": [{ "_type": "span", "text": "The north door is accessible.", "marks": [] }]
+        }
+      ]
+    },
+    {
+      "_type": "block", "_key": "bring", "style": "normal", "listItem": "bullet", "level": 1, "markDefs": [],
+      "children": [{ "_type": "span", "text": "For the workshop", "marks": [] }]
+    },
+    {
+      "_type": "block", "_key": "sign-in", "style": "normal", "listItem": "number", "level": 2, "listStart": { "number": 4 }, "markDefs": [],
+      "children": [{ "_type": "span", "text": "Sign in at the desk", "marks": [] }]
+    },
+    {
+      "_type": "block", "_key": "name-tag", "style": "normal", "listItem": "number", "level": 2, "markDefs": [],
+      "children": [{ "_type": "span", "text": "Pick up a name tag", "marks": [] }]
+    },
+    {
+      "_type": "block", "_key": "workshop", "style": "normal", "listItem": "number", "level": 2, "listStart": {}, "markDefs": [],
+      "children": [{ "_type": "span", "text": "Choose an activity", "marks": [] }]
+    },
+    {
+      "_type": "block", "_key": "travel", "style": "normal", "listItem": "bullet", "level": 1, "markDefs": [],
+      "children": [{ "_type": "span", "text": "Take the bus if you can", "marks": [] }]
+    },
+    {
+      "_type": "block", "_key": "setup", "style": "normal", "listItem": "number", "level": 1, "listStart": { "number": 3 }, "markDefs": [],
+      "children": [{ "_type": "span", "text": "Help set up the chairs", "marks": [] }]
+    },
+    {
+      "_type": "block", "_key": "cleanup", "style": "normal", "listItem": "number", "level": 1, "listStart": {}, "markDefs": [],
+      "children": [{ "_type": "span", "text": "Help tidy up", "marks": [] }]
+    },
+    {
+      "_type": "block", "_key": "contact", "style": "normal",
+      "markDefs": [{ "_type": "link", "_key": "host-email", "href": "mailto:host@example.test" }],
+      "children": [{ "_type": "span", "text": "Contact the hosts", "marks": ["host-email"] }]
+    }
+  ]
+}

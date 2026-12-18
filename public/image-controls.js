@@ -1,4 +1,4 @@
-import { activeImages, imageKey } from './compose-drafts.js';
+import { draftImage } from './compose-drafts.js';
 import { replaceMarkup } from './dom.js';
 import { imageAlignments, imageSizeLimit } from './image-defaults.js';
 import { danger, escape, field, help, input, primary } from './ui.js';
@@ -18,8 +18,7 @@ const optionMarkup = (options, selected) => options.map(([value = '', label = ''
 
 export const imageControlFields = (draft) => {
     const { selectedImage = '', inlineImages = new Map() } = draft;
-    const files = activeImages(draft);
-    const file = files.find(file => imageKey(file) === selectedImage);
+    const file = draftImage(draft, selectedImage);
 
     if (!file) return '';
 
