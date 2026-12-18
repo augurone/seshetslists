@@ -1,6 +1,6 @@
 import { replaceNode, missingHandler } from './dom.js';
 import {
-    activityRoute, dateTime, emptyText, escape, help, notice, panel, panelHeader, pill, scrollTable, secondary, sectionTitle, tableBody,
+    activityRoute, dateTime, emptyText, escape, help, notice, panel, panelHeader, pill, recordActions, recordLabel, scrollTable, secondary, sectionTitle, tableBody,
     tableHead, tabPanel, textLink
 } from './ui.js';
 
@@ -17,9 +17,11 @@ const activityRow = ({ id = '', subject = '', accepted = 0, remaining = 0, notic
     const note = message ? `<small class="mt-1 block text-xs font-normal text-slate">${escape(message)}</small>` : '';
     const command = remaining ? `<button class="${secondary}" type="button" id="command-resume--${escape(id)}" aria-label="Resume ${label}">Resume</button>` : '—';
 
-    return `<tr><th scope="row" class="w-2/5 wrap-anywhere font-semibold">${link}${note}</th>
-      <td class="text-slate">${dateTime(created)}</td>
-      <td class="text-xs text-slate">${counts.join(' · ')}</td>${actions ? `<td>${command}</td>` : ''}</tr>`;
+    const controls = actions ? `<td role="cell" class="${recordActions}${remaining ? '' : ' max-lg:sr-only'}">${command}</td>` : '';
+
+    return `<tr role="row"><th scope="row" role="rowheader" class="wrap-anywhere font-semibold lg:w-2/5">${link}${note}</th>
+      <td class="text-slate" role="cell">${recordLabel('Created')}${dateTime(created)}</td>
+      <td class="text-xs text-slate" role="cell">${recordLabel('Delivery')}${counts.join(' · ')}</td>${controls}</tr>`;
 };
 
 export const activityView = ({ id = '', name = '', mailings = [] } = {}) => {

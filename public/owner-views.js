@@ -1,6 +1,7 @@
 import {
     activeCountLabel, alertLine, danger, emptyText, escape, field, formStack, heading, help, input, inviteAction, listRoute, mailIcon, menuStrip, navItem,
-    notice, panel, panelHeader, plus, primary, quiet, removeAction, scrollTable, secondary, sectionTitle, subtitle, textLink, trashIcon
+    notice, panel, panelHeader, plus, primary, quiet, recordActions, recordLabel, recordPicker, removeAction,
+    scrollTable, secondary, sectionTitle, selectableRecordTitle, subtitle, textLink, trashIcon
 } from './ui.js';
 
 export const ownerPages = { lists: 'Lists', recipients: 'Recipients', admins: 'Administrators', backup: 'Backup' };
@@ -47,10 +48,14 @@ export const addressesView = ({
 };
 
 const ownerLists = ({ lists = [], active_recipient_limit: limit = 93 } = {}, { selected = new Set(), controls = '' } = {}) => {
-    const rows = lists.map(({ id = '', name = '', admin_name: admin = '', public_signup: signup = false, active_confirmed: active = 0 } = {}) => `<tr>
-        <td>${ownerPicker(selected, id, name)}</td>
-        <th scope="row" class="wrap-anywhere"><a class="${textLink} inline-flex min-h-6 items-center" href="/#${escape(id)}">${escape(name)}</a></th>
-        <td class="wrap-anywhere">${escape(admin)}</td><td>${signup ? 'Open' : 'Closed'}</td><td>${activeCountLabel(active, limit)}</td></tr>`);
+    const rows = lists.map(({ id = '', name = '', admin_name: admin = '', public_signup: signup = false, active_confirmed: active = 0 } = {}) => `<tr role="row">
+        <td class="${recordPicker}" role="cell">${ownerPicker(selected, id, name)}</td>
+        <th scope="row" role="rowheader" class="${selectableRecordTitle} wrap-anywhere">
+          <a class="${textLink} inline-flex min-h-6 items-center" href="/#${escape(id)}">${escape(name)}</a></th>
+        <td class="wrap-anywhere" role="cell">${recordLabel('Primary admin')}${escape(admin)}</td>
+        <td role="cell">${recordLabel('Public signups')}${signup ? 'Open' : 'Closed'}</td>
+        <td role="cell">${recordLabel('Active confirmed')}${activeCountLabel(active, limit)}</td>
+      </tr>`);
 
     return `<section class="${panel} mt-5" aria-labelledby="owner-lists-title">
     <header class="${panelHeader}"><h2 id="owner-lists-title" class="${sectionTitle}">All lists</h2>
@@ -65,8 +70,12 @@ const ownerRecipients = ({ recipients = [], offset = 0, more = false } = {}, { s
     const rows = recipients.map(({ id = '', email = '', lists = 0, confirmed_lists: confirmed = [] } = {}) => {
         const links = confirmed.map(({ id: listId = '', name = '' } = {}) => `<a class="${textLink}" href="/${escape(listRoute(listId))}">${escape(name)}</a>`);
 
-        return `<tr><td>${ownerPicker(selected, id, email)}</td><th scope="row" class="wrap-anywhere">${escape(email)}</th>
-            <td>${lists}</td><td class="wrap-anywhere">${links.join(', ') || '—'}</td></tr>`;
+        return `<tr role="row">
+          <td class="${recordPicker}" role="cell">${ownerPicker(selected, id, email)}</td>
+          <th scope="row" role="rowheader" class="${selectableRecordTitle} wrap-anywhere">${escape(email)}</th>
+          <td role="cell">${recordLabel('Lists')}${lists}</td>
+          <td class="wrap-anywhere" role="cell">${recordLabel('Confirmed memberships')}${links.join(', ') || '—'}</td>
+        </tr>`;
     });
 
     return `<section class="${panel} mt-5" aria-labelledby="owner-recipients-title">
@@ -98,9 +107,13 @@ export const ownerAdminTable = (admins = [], primaryOwner = false) => {
         const remove = !coowner || primaryOwner ? `<button class="${removeAction}" id="command-remove-admin--${key}" type="button"
             title="Remove administrator" aria-label="Remove administrator ${label}">${trashIcon}</button>` : '';
 
-        return `<tr><th scope="row" class="wrap-anywhere">${label}</th><td class="wrap-anywhere">${escape(email)}</td>
-            <td>${coowner ? 'Co-owner · ' : ''}${status === 'active' ? 'Active' : 'Invited'}</td>
-            <td><div class="flex items-center gap-1">${resend}${remove}</div></td></tr>`;
+        return `<tr role="row">
+          <th scope="row" role="rowheader" class="wrap-anywhere">${label}</th>
+          <td role="cell" class="max-lg:col-span-full wrap-anywhere">${escape(email)}</td>
+          <td role="cell">${coowner ? 'Co-owner · ' : ''}${status === 'active' ? 'Active' : 'Invited'}</td>
+          <td role="cell" class="${recordActions}${resend || remove ? '' : ' max-lg:sr-only'}">
+            <div class="flex flex-wrap items-center gap-1 lg:flex-nowrap">${resend}${remove}</div></td>
+        </tr>`;
     });
 
     return scrollTable('Administrator accounts', ['Name', 'Email address', 'Status', 'Actions'], rows.join(''));

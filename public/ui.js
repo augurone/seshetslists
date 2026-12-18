@@ -81,12 +81,28 @@ export const heading = (title) => {
     return `<h1 tabindex="-1" class="${titleStyle} focus-visible:outline-none">${escape(title)}</h1>`;
 };
 
-export const scrollTable = (title, headers, rows, width = 'min-w-[25rem]') => {
+const recordTableBody = [
+    'text-left text-sm max-lg:grid max-lg:gap-3 max-lg:bg-canvas max-lg:p-3',
+    'max-lg:*:grid max-lg:*:grid-cols-2 max-lg:*:items-start max-lg:*:gap-x-3 max-lg:*:gap-y-2.5',
+    'max-lg:*:rounded-lg max-lg:*:border max-lg:*:border-line max-lg:*:bg-paper max-lg:*:p-3.5',
+    'max-lg:[&_:is(th,td)]:min-w-0 max-lg:[&_th]:col-span-full max-lg:[&_th]:font-semibold',
+    'lg:divide-y lg:divide-line lg:[&_:is(th,td)]:px-4 lg:[&_:is(th,td)]:py-3',
+    'lg:[&_:is(th,td)]:align-middle lg:[&_tr>:first-child]:pl-6'
+].join(' ');
+
+export const recordPicker = 'max-lg:z-10 max-lg:col-start-1 max-lg:row-start-1 max-lg:justify-self-start max-lg:[&>label]:size-11';
+export const selectableRecordTitle = 'max-lg:row-start-1 max-lg:self-center max-lg:ps-12';
+export const recordActions = 'max-lg:col-span-full max-lg:border-t max-lg:border-line max-lg:pt-1';
+export const recordLabel = label => `<span class="block text-xs font-semibold text-slate lg:hidden" aria-hidden="true">${label}</span>`;
+
+export const scrollTable = (title, headers, rows, width = 'lg:min-w-[25rem]') => {
     return `<div class="${tableRegion}" role="region" aria-label="${title} table" tabindex="0">
-    <table class="w-full ${width}">
+    <table class="w-full max-lg:block ${width}" role="table">
       <caption class="sr-only">${title}</caption>
-      <thead class="${tableHead}"><tr>${headers.map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead>
-      <tbody class="${tableBody}">${rows}</tbody>
+      <thead class="${tableHead} max-lg:sr-only" role="rowgroup">
+        <tr role="row">${headers.map(label => `<th scope="col" role="columnheader">${label}</th>`).join('')}</tr>
+      </thead>
+      <tbody class="${recordTableBody}" role="rowgroup">${rows}</tbody>
     </table>
   </div>`;
 };
