@@ -73,7 +73,8 @@ const submission = (event, busy) => {
 
     if (!(form instanceof HTMLFormElement)) return {};
 
-    const { method = '', id = '' } = form;
+    const { method = '' } = form;
+    const id = form.getAttribute('id') ?? '';
 
     if (method === 'dialog' && busy) event.preventDefault();
 
