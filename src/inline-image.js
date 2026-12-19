@@ -8,6 +8,7 @@ const imageNodeName = 'inlineImage';
 const { alignment: defaultSide, wrap: defaultWrap, dimension: defaultDimension, size: defaultSize } = imageDefaults;
 
 const imageKey = element => element.getAttribute('data-image');
+const assetKeyAttribute = element => element.getAttribute('data-asset') ?? '';
 const imageAlt = element => element.getAttribute('alt') ?? '';
 const imageHref = element => element.getAttribute('data-href') ?? '';
 
@@ -62,15 +63,27 @@ const openSelectedImage = ({ state = {}, view = false } = {}, type, openSettings
     return true;
 };
 
-const removeLinkMarks = ({ state = {}, type = false } = {}) => {
+const normalizeImages = ({ state = {}, type = false } = {}) => {
     const { tr = false, schema: { marks: { link = false } = {} } = {}, doc = false } = state;
 
     if (!link || !tr || !doc) return tr;
 
-    doc.descendants(({ type: nodeType = false, marks = [], nodeSize = 0 } = {}, position) => {
-        if (nodeType !== type || !link.isInSet(marks)) return;
+    const placements = new Set();
 
-        tr.removeMark(position, position + nodeSize, link);
+    doc.descendants(({ type: nodeType = false, marks = [], nodeSize = 0, attrs = {} } = {}, position) => {
+        if (nodeType !== type) return;
+
+        if (link.isInSet(marks)) tr.removeMark(position, position + nodeSize, link);
+
+        const { key = '', assetKey = '' } = attrs;
+
+        if (placements.has(key)) {
+            // Pasting an existing inline image creates a new placement of the same asset.
+            tr.setNodeMarkup(position, undefined, { ...attrs, key: crypto.randomUUID(), assetKey: assetKey || key, portableTextKey: '' });
+        }
+
+        // eslint-disable-next-line resilient/prefer-safe-transformations -- Track placements already visited in the editor document.
+        placements.add(key);
     });
 
     return tr;
@@ -80,8 +93,8 @@ const imageLabel = (alt, name) => `Image settings for ${alt || name || 'image'}`
 
 const imageView = ({ node = {}, editor = false, getPos = false, findImage = false, loadImage = false, openSettings = false } = {}) => {
     const { attrs = {}, type = false } = node;
-    const { key = '', alt = '' } = attrs;
-    const file = typeof findImage === 'function' ? findImage(key) : false;
+    const { key = '', assetKey = '', alt = '' } = attrs;
+    const file = typeof findImage === 'function' ? findImage(assetKey || key) : false;
     const { format = '', prepared = false, name = '' } = file ? file : {};
     const fallback = createElement('span', { class: 'rounded-md bg-parchment px-2 py-1 text-sm wrap-anywhere text-slate' }, [name || 'Image']);
     const preview = createElement('img', { class: `${imageContentClasses} rounded-md`, hidden: '' });
@@ -157,10 +170,10 @@ const imageView = ({ node = {}, editor = false, getPos = false, findImage = fals
     return {
         dom,
         update({ type: nextType = false, attrs: nextAttrs = {} } = {}) {
-            const { key: nextKey = '', alt: nextAlt = '' } = nextAttrs;
+            const { key: nextKey = '', assetKey: nextAsset = '', alt: nextAlt = '' } = nextAttrs;
             const { format: nextFormat = '', prepared: nextPrepared = false } = file ? file : {};
 
-            if (nextType !== type || nextKey !== key || nextFormat !== format || nextPrepared !== prepared) return false;
+            if (nextType !== type || nextKey !== key || nextAsset !== assetKey || nextFormat !== format || nextPrepared !== prepared) return false;
 
             settings = imageSettings(nextAttrs);
             updateAppearance(settings, nextAlt);
@@ -187,6 +200,7 @@ export const InlineImage = Node.create({
     addAttributes() {
         return {
             key: { default: '', parseHTML: imageKey },
+            assetKey: { default: '', parseHTML: assetKeyAttribute },
             alt: { default: '', parseHTML: imageAlt },
             href: { default: '', parseHTML: imageHref },
             revision: { default: '', rendered: false },
@@ -202,7 +216,7 @@ export const InlineImage = Node.create({
 
         return [{ tag: 'img[data-image]', getAttrs: (element) => {
             // eslint-disable-next-line resilient/signature-contract-return-consistency -- The native parse rule uses false to reject an image.
-            if (typeof findImage !== 'function' || !findImage(imageKey(element))) return false;
+            if (typeof findImage !== 'function' || !findImage(assetKeyAttribute(element) || imageKey(element))) return false;
 
             // eslint-disable-next-line resilient/prefer-falsey-returns, resilient/signature-contract-return-consistency -- ProseMirror uses null to accept the image with attributes handled by addAttributes.
             return null;
@@ -210,10 +224,10 @@ export const InlineImage = Node.create({
     },
 
     renderHTML({ node: { attrs = {} } = {} } = {}) {
-        const { key = '', href = '', alt = '' } = attrs;
+        const { key = '', assetKey = '', href = '', alt = '' } = attrs;
         const { alignment = defaultSide, wrap = defaultWrap, dimension = defaultDimension, size = defaultSize } = imageSettings(attrs);
 
-        return ['img', { 'data-image': key, 'data-align': alignment, 'data-wrap': String(wrap),
+        return ['img', { 'data-image': key, ...(assetKey ? { 'data-asset': assetKey } : {}), 'data-align': alignment, 'data-wrap': String(wrap),
             'data-dimension': dimension, 'data-size': size || '', 'data-href': href, alt }];
     },
 
@@ -234,7 +248,7 @@ export const InlineImage = Node.create({
             // eslint-disable-next-line resilient/prefer-falsey-returns -- ProseMirror uses null to mean no appended transaction.
             if (!transactions.some(({ docChanged = false } = {}) => docChanged)) return null;
 
-            const transaction = removeLinkMarks({ state, type });
+            const transaction = normalizeImages({ state, type });
             const { docChanged = false } = transaction ? transaction : {};
 
             // eslint-disable-next-line resilient/prefer-falsey-returns -- ProseMirror uses null to mean no appended transaction.
@@ -253,9 +267,9 @@ const imageEntries = (node) => {
     const { type: { name = '' } = {}, attrs = {}, childCount = 0 } = node;
 
     if (name === imageNodeName) {
-        const { key = '', alt = '', href = '' } = attrs;
+        const { key = '', assetKey = '', alt = '', href = '' } = attrs;
 
-        return [[key, { alt, href, ...imageSettings(attrs) }]];
+        return [[key, { assetKey: assetKey || key, alt, href, ...imageSettings(attrs) }]];
     }
 
     if (!childCount) return [];
@@ -292,16 +306,17 @@ const editImage = (update, attrs, position, nodeSize, changes) => {
     update.setNodeMarkup(position, null, { ...changed, alignment, wrap, dimension, size });
 };
 
-export const changeImage = ({ state: { doc = false, tr: update = false } = {}, view = false } = {}, key, changes = false) => {
-    if (!doc || !update || !view) return;
+export const changeImage = ({ state: { doc = false, tr: update = false } = {}, view: { dispatch = false } = {} } = {}, key, changes) => {
+    if (!doc || !update || typeof dispatch !== 'function') return;
 
     doc.descendants(({ type: { name = '' } = {}, attrs = {}, nodeSize = 0 } = {}, position) => {
         const { key: image = '' } = attrs;
+        const { docChanged: edited = false } = update;
 
-        if (name === imageNodeName && image === key) editImage(update, attrs, position, nodeSize, changes);
+        if (!edited && name === imageNodeName && image === key) editImage(update, attrs, position, nodeSize, changes);
     });
 
     const { docChanged = false } = update;
 
-    if (docChanged) view.dispatch(update);
+    if (docChanged) dispatch(update);
 };

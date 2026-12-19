@@ -1,3 +1,5 @@
+import { backupRestorePath, backupRestoresPath } from './requests.js';
+
 const uploadLimit = 64 * 1024 * 1024;
 const batchLimit = 900_000;
 const batchRecords = 200;
@@ -38,11 +40,11 @@ const nextBatch = (rows, start) => {
     return candidates.slice(0, count);
 };
 
-const restoreRequest = async (request, action, data) => {
+const restoreRequest = async (request, path, data = {}) => {
     if (typeof request !== 'function') throw new TypeError('Backup restore requires a request function.');
 
     try {
-        return await request(action, { data });
+        return await request('POST', path, data);
     } catch (error) {
         const { status = 0 } = error;
 
@@ -50,18 +52,18 @@ const restoreRequest = async (request, action, data) => {
 
         await new Promise(resolve => setTimeout(resolve, 500));
 
-        return request(action, { data });
+        return request('POST', path, data);
     }
 };
 
-const uploadRows = async (request, notify, { id = '', table = '', rows = [], count = 0, uploaded = 0 } = {}) => {
+const uploadRows = async (request, notify, { path = '', table = '', rows = [], count = 0, uploaded = 0 } = {}) => {
     let start = 0;
 
     // eslint-disable-next-line resilient/prefer-prototype-methods -- Each batch uses the next offset only after the preceding request settles.
     while (start < rows.length) {
         const records = nextBatch(rows, start);
 
-        await restoreRequest(request, 'stage-backup-rows', { id, table, start, records });
+        await restoreRequest(request, `${path}/batches`, { table, start, records });
 
         start += records.length;
 
@@ -84,24 +86,25 @@ export const restoreBackupFile = async (file, request, notify) => {
     }
 
     const id = crypto.randomUUID();
-    const { mailing_html: html = [], ...otherTables } = source;
-    const entries = Object.entries({ ...otherTables, mailing_html: html });
+    const path = backupRestorePath(id);
+    const { mailing_html: html = [], mailing_portable_text: portable = [], ...otherTables } = source;
+    const entries = Object.entries({ ...otherTables, mailing_html: html, mailing_portable_text: portable });
     const manifest = Object.fromEntries(Object.entries(source).map(([name = '', rows = []] = []) => [name, rows.length]));
     const count = Object.values(manifest).reduce((total, rows) => total + rows, 0);
 
     try {
-        await restoreRequest(request, 'start-backup-restore', { id, format, version, tables: manifest });
+        await restoreRequest(request, backupRestoresPath, { id, format, version, tables: manifest });
         await entries.reduce(async (previous, [table = '', rows = []] = []) => {
             const uploaded = await previous;
 
-            return uploadRows(request, notify, { id, table, rows, count, uploaded });
+            return uploadRows(request, notify, { path, table, rows, count, uploaded });
         }, Promise.resolve(0));
 
         notify('Applying the backup…');
 
-        return await restoreRequest(request, 'finish-backup-restore', { id });
+        return await restoreRequest(request, `${path}/finish`);
     } catch (error) {
-        await request('cancel-backup-restore', { data: { id } }).catch(() => false);
+        await request('DELETE', path).catch(() => false);
 
         throw error;
     }

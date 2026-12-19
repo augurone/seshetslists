@@ -12,6 +12,14 @@
     }
   },
   "rewrites": [
+    { "source": "/api/v1/lists/:listId/images/prepare", "destination": "/api/mail?v1_mailing=prepare-image&v1_mailing_list=:listId" },
+    { "source": "/api/v1/lists/:listId/mailings/preview", "destination": "/api/mail?v1_mailing=preview&v1_mailing_list=:listId" },
+    { "source": "/api/v1/lists/:listId/mailings", "destination": "/api/mail?v1_mailing=send&v1_mailing_list=:listId" },
+    { "source": "/api/v1/lists/:listId/mailings/:mailingId/resume", "destination": "/api/mail?v1_mailing=resume&v1_mailing_list=:listId&v1_mailing_id=:mailingId" },
+    { "source": "/api/v1/lists/:listId/mailings/:mailingId/deliveries", "destination": "/api/mail?v1_mailing=deliveries&v1_mailing_list=:listId&v1_mailing_id=:mailingId" },
+    { "source": "/api/v1/lists/:listId/mailings/:mailingId/attachments/:attachmentId", "destination": "/api/mail?v1_mailing=attachment&v1_mailing_list=:listId&v1_mailing_id=:mailingId&v1_attachment_id=:attachmentId" },
+    { "source": "/api/v1/lists/:listId/mailings/:mailingId", "destination": "/api/mail?v1_mailing=detail&v1_mailing_list=:listId&v1_mailing_id=:mailingId" },
+    { "source": "/api/v1/:path*", "destination": "/api/mail?v1_list_path=:path*" },
     { "source": "/subscribe", "destination": "/index.html" },
     { "source": "/confirm/:token", "destination": "/index.html" },
     { "source": "/api/subscribe", "destination": "/api/mail?action=subscribe" },

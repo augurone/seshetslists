@@ -147,6 +147,11 @@ const readOnlyRoster = ({ recipients = [] } = {}) => {
   </section>`;
 };
 
+const privateRosterNotice = () => `<section class="${panel} mt-5" aria-labelledby="private-roster-title">
+    <header class="${panelHeader}"><h2 class="${sectionTitle}" id="private-roster-title">Recipients</h2></header>
+    <p class="${emptyText}">Only list admins, co-admins and instance owners can view this roster.</p>
+  </section>`;
+
 const views = [['recipients', 'Recipients'], ['compose', 'Compose'], ['activity', 'Activity']];
 
 export const listActions = ({ can_manage: manage = false, signup_url: signup = false } = {}) => {
@@ -163,11 +168,12 @@ export const activeRecipientCount = ({ recipients = [] } = {}) => recipients.fil
 
 export const listView = ({ list = {}, view = 'recipients', configured = false, owner = false, selected = new Set(), toolbar = '', subject = '', images = '' } = {}) => {
     const { name = '', description = '', active_recipient_limit: limit = 93, can_manage: manage = false,
-        sender_email: sender = '', reply_to: reply = '', admin_name: admin = '', public_signup: signupOpen = false } = list;
+        sender_email: sender = '', reply_to: reply = '', admin_name: admin = '', public_signup: signupOpen = false, roster_private: privateRoster = false } = list;
     const active = activeRecipientCount(list);
     const { length: confirmed = 0 } = eligibleRecipients(list);
     const available = Math.max(0, limit - active);
-    const content = manage ? listPanel(view, list, { limit, active, confirmed, configured, owner, selected, toolbar, subject, images }) : readOnlyRoster(list);
+    const roster = privateRoster ? privateRosterNotice : readOnlyRoster;
+    const content = manage ? listPanel(view, list, { limit, active, confirmed, configured, owner, selected, toolbar, subject, images }) : roster(list);
 
     return `${listActions(list)}<header>
     <hgroup class="min-w-0 max-w-full">
@@ -210,7 +216,8 @@ const mailboxOptions = (addresses, current = '', placeholder = '') => {
 };
 
 export const listEditForm = ({ list = {}, senders = [], forwarders = [] } = {}) => {
-    const { id = '', name = '', description = '', sender_email: sender = '', reply_to: replyTo = '', public_signup: publicSignup = false } = list;
+    const { id = '', name = '', description = '', sender_email: sender = '', reply_to: replyTo = '',
+        public_signup: publicSignup = false, roster_private: privateRoster = false } = list;
     const deleteButton = id ? `<button class="${danger}" type="button" id="command-delete-list">Delete list</button>` : '';
 
     return `<form class="${formStack}" id="form-save-list">
@@ -222,11 +229,15 @@ export const listEditForm = ({ list = {}, senders = [], forwarders = [] } = {}) 
     <label class="${field}">From mailbox<select class="${input}" name="sender_email" required>${mailboxOptions(senders, sender, 'Choose a no-reply mailbox')}</select></label>
     <label class="${field}">Reply-to forwarder<select class="${input}" name="reply_to" required>${mailboxOptions(forwarders, replyTo, 'Choose a forwarder')}</select></label>
     <fieldset class="rounded-lg border border-line bg-parchment/60 px-3 pb-3">
-      <legend class="sr-only">Public signup settings</legend>
+      <legend class="sr-only">List visibility settings</legend>
       <label class="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm font-semibold">
         <input class="size-4 accent-ruby" type="checkbox" name="public_signup" aria-describedby="public-signup-help"${publicSignup ? ' checked' : ''}> Allow public signups
       </label>
       <p id="public-signup-help" class="ps-6 ${help}">Anyone with the link can request to join.</p>
+      <label class="mt-2 flex min-h-11 cursor-pointer items-center gap-2.5 text-sm font-semibold">
+        <input class="size-4 accent-ruby" type="checkbox" name="roster_private" aria-describedby="roster-privacy-help"${privateRoster ? ' checked' : ''}> Hide recipient roster
+      </label>
+      <p id="roster-privacy-help" class="ps-6 ${help}">Only list admins, co-admins and instance owners can view this roster.</p>
     </fieldset>
     ${dialogFormActions(id ? 'Save changes' : 'Create list', { autofocus: false, before: deleteButton })}
   </form>`;

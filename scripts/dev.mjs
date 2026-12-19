@@ -111,7 +111,7 @@ export const startServer = ({ handler, port = 3000 } = {}) => {
             const url = new URL(path, `http://${host}`);
             const { pathname = '/' } = url;
 
-            const serving = apiPaths.includes(pathname)
+            const serving = apiPaths.includes(pathname) || pathname.startsWith('/api/v1/')
                 ? serveApi(handler, req, res, url)
                 : serveFile(res, pathname);
 

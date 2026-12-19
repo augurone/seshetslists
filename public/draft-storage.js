@@ -115,9 +115,24 @@ const draftRequest = async (mode = 'readonly', operation) => {
 
 export const readStoredDraft = (key = []) => draftRequest('readonly', drafts => drafts.get(key));
 export const writeStoredDraft = (key = [], draft = {}) => draftRequest('readwrite', drafts => drafts.put(draft, key));
-export const deleteStoredDraft = (key = []) => draftRequest('readwrite', (drafts) => {
+const removeDraftRecord = (drafts, key) => {
     // eslint-disable-next-line resilient/prefer-safe-transformations -- The IndexedDB transaction owns the persistent deletion.
     return drafts.delete(key);
+};
+
+export const deleteStoredDraft = (key = [], matchingId = '') => draftRequest('readwrite', (drafts) => {
+    if (!matchingId) return removeDraftRecord(drafts, key);
+
+    // Check the ID in the same write transaction so another tab's draft survives.
+    const request = drafts.get(key);
+
+    request.addEventListener('success', () => {
+        const { result: { id = '' } = {} } = request;
+
+        if (id === matchingId) removeDraftRecord(drafts, key);
+    });
+
+    return request;
 });
 
 export const clearStoredDrafts = () => draftRequest('readwrite', (drafts) => {

@@ -1,0 +1,75 @@
+{
+  "type": "doc",
+  "content": [
+    { "type": "heading", "attrs": { "level": 2 }, "content": [{ "type": "text", "text": "December meeting" }] },
+    {
+      "type": "paragraph",
+      "content": [
+        { "type": "text", "text": "Doors open at seven." },
+        { "type": "hardBreak" },
+        { "type": "text", "text": "Read the", "marks": [{ "type": "link", "attrs": { "href": "https://events.example.test/agenda" } }, { "type": "bold" }] },
+        { "type": "hardBreak", "marks": [{ "type": "link", "attrs": { "href": "https://events.example.test/agenda" } }, { "type": "bold" }] },
+        { "type": "text", "text": "agenda", "marks": [{ "type": "link", "attrs": { "href": "https://events.example.test/agenda" } }, { "type": "bold" }] },
+        { "type": "text", "text": " before arriving." },
+        { "type": "hardBreak" },
+        { "type": "hardBreak" },
+        {
+          "type": "inlineImage",
+          "attrs": {
+            "key": "poster-asset-a8", "alt": "Meeting poster", "href": "https://events.example.test/poster",
+            "alignment": "right", "wrap": true, "dimension": "width", "size": 224
+          }
+        },
+        { "type": "text", "text": "Bring a notebook.", "marks": [{ "type": "italic" }, { "type": "underline" }, { "type": "strike" }] }
+      ]
+    },
+    { "type": "paragraph" },
+    { "type": "blockquote", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "All are welcome." }] }] },
+    {
+      "type": "blockquote",
+      "content": [
+        { "type": "heading", "attrs": { "level": 3 }, "content": [{ "type": "text", "text": "From the hosts" }] },
+        { "type": "paragraph", "content": [{ "type": "text", "text": "The north door is accessible." }] }
+      ]
+    },
+    {
+      "type": "bulletList",
+      "content": [
+        {
+          "type": "listItem",
+          "content": [
+            { "type": "paragraph", "content": [{ "type": "text", "text": "For the workshop" }] },
+            {
+              "type": "orderedList", "attrs": { "start": 4 },
+              "content": [
+                { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Sign in at the desk" }] }] },
+                { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Pick up a name tag" }] }] }
+              ]
+            },
+            {
+              "type": "orderedList",
+              "content": [
+                { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Choose an activity" }] }] }
+              ]
+            }
+          ]
+        },
+        { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Take the bus if you can" }] }] }
+      ]
+    },
+    {
+      "type": "orderedList", "attrs": { "start": 3 },
+      "content": [{ "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Help set up the chairs" }] }] }]
+    },
+    {
+      "type": "orderedList",
+      "content": [{ "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Help tidy up" }] }] }]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        { "type": "text", "text": "Contact the hosts", "marks": [{ "type": "link", "attrs": { "href": "mailto:host@example.test" } }] }
+      ]
+    }
+  ]
+}

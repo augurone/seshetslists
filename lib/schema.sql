@@ -37,6 +37,10 @@ CREATE TABLE IF NOT EXISTS list_coadmins (
   PRIMARY KEY (list_id, admin_id)
 );
 
+CREATE TABLE IF NOT EXISTS private_list_rosters (
+  list_id TEXT PRIMARY KEY NOT NULL REFERENCES lists(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS app_coowner (
   slot INTEGER PRIMARY KEY CHECK (slot = 1),
   admin_id TEXT NOT NULL UNIQUE REFERENCES admin_accounts(id)
@@ -89,6 +93,7 @@ CREATE TABLE IF NOT EXISTS mailings (
 );
 
 CREATE INDEX IF NOT EXISTS mailings_by_list ON mailings (list_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS mailings_archive_order ON mailings (list_id, created_at DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS mailing_jobs (
   mailing_id TEXT PRIMARY KEY NOT NULL REFERENCES mailings(id) ON DELETE CASCADE,
@@ -102,10 +107,39 @@ CREATE TABLE IF NOT EXISTS mailing_job_initiators (
   retried INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS mailing_job_publishers (
+  mailing_id TEXT PRIMARY KEY NOT NULL REFERENCES mailing_job_initiators(mailing_id) ON DELETE CASCADE,
+  grant_digest TEXT NOT NULL CHECK (length(grant_digest) = 64)
+);
+
+CREATE TABLE IF NOT EXISTS mailing_queue_acknowledgements (
+  mailing_id TEXT PRIMARY KEY NOT NULL REFERENCES mailing_jobs(mailing_id) ON DELETE CASCADE,
+  job_id TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS mailing_html (
   mailing_id TEXT PRIMARY KEY NOT NULL REFERENCES mailings(id) ON DELETE CASCADE,
   html TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS mailing_portable_text (
+  mailing_id TEXT PRIMARY KEY NOT NULL REFERENCES mailings(id) ON DELETE CASCADE,
+  content TEXT NOT NULL CHECK (json_valid(content)),
+  asset_keys TEXT NOT NULL CHECK (json_valid(asset_keys)),
+  intent_digest TEXT NOT NULL CHECK (length(intent_digest) = 64)
+);
+
+CREATE TABLE IF NOT EXISTS mailing_sources (
+  mailing_id TEXT PRIMARY KEY NOT NULL REFERENCES mailing_portable_text(mailing_id) ON DELETE CASCADE,
+  system TEXT NOT NULL,
+  resource_type TEXT NOT NULL,
+  resource_id TEXT NOT NULL,
+  publication_id TEXT NOT NULL,
+  url TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS mailing_sources_by_publication ON mailing_sources (system, publication_id);
+CREATE INDEX IF NOT EXISTS mailing_sources_by_resource ON mailing_sources (system, resource_id);
 
 CREATE TABLE IF NOT EXISTS mailing_attachments (
   id TEXT PRIMARY KEY NOT NULL,

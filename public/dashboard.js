@@ -1,18 +1,21 @@
 import { createAccessActions } from './access-actions.js';
 import {
-    activeImages, clearDrafts, discardDraft as discardSavedDraft, draftFor, findDraft, flushDraftSave, imageKey, preferredFormat,
+    activeImages, clearDrafts, discardDraft as discardSavedDraft, draftFor, draftImage, findDraft, flushDraftSave, imageKey, preferredFormat,
     rememberDraft, restoreDraft, reuseSavedImage, reviewedUpload, scheduleDraftSave, updateDraft
 } from './compose-drafts.js';
-import { api, apiFile, clearSession, currentListId, hasSession, prepareImageRequest, route, setSession, state, updateState } from './controller-state.js';
+import {
+    apiFile, apiGet, apiGetFile, apiPost, apiWrite, clearSession, currentListId, hasSession, prepareImageRequest, route, setSession, state, updateState
+} from './controller-state.js';
 import { dashboardMarkup, publicCardMarkup } from './dashboard-shell.js';
 import { createElement, replaceBetween, replaceMarkup, replaceNode, setChecked, setControlValue } from './dom.js';
 import { imageControlFields, positionImageMenu, renderImageControls, repositionImageMenu } from './image-controls.js';
 import { eligibleRecipients, listEditForm, listTeamForm, listView, recipientImportForm, recipientInviteForm, recipientRemoveForm } from './list-views.js';
-import { pollDelivery } from './mail-activity.js';
+import { loadArchiveMailing, loadArchivePage, loadArchiveReport, pollDelivery } from './mail-activity.js';
 import { mailingDetail, recipientCountLabel, reviewMailingForm } from './mailing-views.js';
 import { maxMessageImages, messageLink, recipientOverageMessage } from './message-limits.js';
 import { addressesView, adminOptions, ownerAdminTable, ownerPages, ownerView } from './owner-views.js';
-import { createMessageImagePreviews } from './sent-images.js';
+import { adminsPath, listPath, listsPath, mailingAttachmentPath, membershipPath, recipientsPath } from './requests.js';
+import { copyMessageDraft, createMessageImagePreviews } from './sent-images.js';
 import {
     actions, activityRoute, alertLine, danger, dashboardLayout, dialogFormActions, escape, field, formStack, heading, help, input,
     listRoute, primary, quiet, secondary, sectionTitle, subtitle, textLink
@@ -60,7 +63,7 @@ const deliveryProvider = () => {
     return preview ? 'the mail preview' : 'the SMTP server';
 };
 
-const say = (message, persistent = false) => {
+const say = (message, persistent = false, link = '') => {
     clearTimeout(toastTimer);
     toast.replaceChildren();
 
@@ -68,7 +71,9 @@ const say = (message, persistent = false) => {
 
     const classes = 'max-w-md rounded-lg border border-slate bg-ink px-4 py-3 text-sm leading-relaxed text-white shadow-lg';
 
-    toast.append(createElement('p', { class: classes }, [message]));
+    const content = link ? [message, ' ', createElement('a', { href: link, class: 'pointer-events-auto font-semibold underline' }, ['View delivery report'])] : [message];
+
+    toast.append(createElement('p', { class: classes }, content));
 
     if (!persistent) toastTimer = setTimeout(() => toast.replaceChildren(), 6000);
 };
@@ -182,7 +187,7 @@ const draftKey = (listId) => {
 };
 
 const queueDraftSave = (listId, draft) => scheduleDraftSave({ key: draftKey(listId), draft, status: document.getElementById('draft-save-status') });
-const discardDraft = listId => discardSavedDraft(draftKey(listId));
+const discardDraft = (listId, matchingId = '') => discardSavedDraft(draftKey(listId), matchingId);
 
 document.addEventListener('visibilitychange', () => {
     if (document.hidden) void flushDraftSave();
@@ -198,12 +203,12 @@ const clearHiddenImage = (form, draft, images) => {
     form.querySelector('#message-image-menu').hidePopover();
 };
 
-const updateDraftContent = (form, listId, draft, html, images) => {
+const updateDraftContent = (form, listId, draft, html, images, editorContent) => {
     const { inlineImages: previous = new Map() } = draft;
     const { size = 0 } = images;
     const { size: previousSize = 0 } = previous;
 
-    updateDraft(draft, { html, inlineImages: images });
+    updateDraft(draft, { html, inlineImages: images, editorContent });
     queueDraftSave(listId, draft);
 
     if (size === previousSize && [...images.keys()].every(key => previous.has(key))) return;
@@ -468,7 +473,7 @@ const listTeamDialog = ({ id = '' } = {}, opener) => {
     <footer class="${actions}"><button class="${secondary}" type="submit" autofocus>Close</button></footer>
   </form>`, opener);
     const loading = dialog.querySelector('form');
-    void loadDialogSection(loading.querySelector('[role="status"]'), () => api('list-team', { params: { id } }), ({ admins = [], admin_id: assigned = '' } = {}) => {
+    void loadDialogSection(loading.querySelector('[role="status"]'), () => apiGet(`${listPath(id)}/admins`), ({ admins = [], admin_id: assigned = '' } = {}) => {
         const { user: { role = '' } = {} } = state;
 
         replaceNode(loading, listTeamForm({ admins, assigned, owner: role === 'owner' }));
@@ -534,7 +539,7 @@ const adminInviteDialog = ({ id = '', email = '', listId = '', listName = '' } =
 };
 
 const ownerBulkListsDialog = async () => {
-    const { admins = [] } = await api('admin-users');
+    const { admins = [] } = await apiGet(adminsPath);
     const { overview: { senders = [], forwarders = [] } = {} } = state;
     const { size = 0 } = ownerSelection;
     const options = addresses => `<option value="">Leave as is</option>${addresses.map(email => `<option value="${escape(email)}">${escape(email)}</option>`).join('')}`;
@@ -575,7 +580,7 @@ const shareDialog = ({ id = '', name = '', signup_url: url = '' } = {}, opener) 
     <p id="copy-status" class="sr-only" role="status"></p>
   </form>`, opener);
     const status = dialog.querySelector('[role="status"]');
-    void loadDialogSection(status, () => apiFile('signup-qr', { params: { id } }), (blob) => {
+    void loadDialogSection(status, () => apiGetFile(`${listPath(id)}/signup-qr`), (blob) => {
         const { type = '' } = blob;
 
         if (type !== 'image/png') throw new Error('The signup QR code could not be loaded.');
@@ -642,7 +647,13 @@ const reviewedImageSize = (file) => {
     return preparedSize;
 };
 
-const loadImage = ({ file = false, id = '' } = {}) => file || apiFile('mailing-attachment', { params: { id } });
+const loadImage = ({ file = false, id = '', list_id: listId = '', mailing_id: mailingId = '' } = {}) => {
+    if (file) return file;
+
+    if (listId && mailingId) return apiGetFile(mailingAttachmentPath(listId, mailingId, id));
+
+    return apiFile('mailing-attachment', { params: { id } });
+};
 const loadDraftImage = (file) => {
     const prepared = reviewedUpload(file);
 
@@ -653,7 +664,7 @@ const loadDraftImage = (file) => {
     return blob || loadImage(file);
 };
 
-const reviewDialog = ({ excludedRecipientIds = [] } = {}, { subject = '', html = '', images = [] } = {}) => {
+const reviewDialog = ({ excludedRecipientIds = [] } = {}, { subject = '', html = '', images = [] } = {}, opener) => {
     const { list = {}, overview: { preview_mail: preview = false } = {} } = state;
     const { active_recipient_limit: limit = 93 } = list;
     const recipients = eligibleRecipients(list);
@@ -664,8 +675,10 @@ const reviewDialog = ({ excludedRecipientIds = [] } = {}, { subject = '', html =
 
     openDialog('Review &amp; send', reviewMailingForm({
         recipients, excluded, count: active.length, limit, imageCount: images.length, bytes, preview, message: { list, subject, html }
-    }));
+    }), opener);
     void reviewImages.load(dialog.querySelector('#review-message'), files, loadDraftImage);
+
+    return dialog.querySelector('#form-send-mailing');
 };
 
 const mailingDetailView = (mailing) => {
@@ -732,7 +745,8 @@ const insertDraftImages = (form, draft, files = [], position = -1) => {
     if (!files.length || busy) return;
 
     void run(() => {
-        const { inlineImages: { size = 0 } = {}, attachments = [] } = draft;
+        const { attachments = [] } = draft;
+        const { length: size = 0 } = activeImages(draft);
 
         if (files.length + size > maxMessageImages) throw new Error(`Insert up to ${maxMessageImages} images per message.`);
 
@@ -784,10 +798,11 @@ const renderListPage = (list) => {
 const mountComposer = (listId) => {
     const draft = draftFor(listId);
     const form = body.querySelector('#form-compose');
-    const { html = '<p></p>', attachments = [] } = draft;
+    const { html = '<p></p>', editorContent = {}, attachments = [] } = draft;
+    const { type = '' } = editorContent;
 
     messageEditor = editorModule.mountMessageEditor(form, {
-        content: html,
+        content: type === 'doc' ? editorContent : html,
         findImage: (key) => {
             const { attachments: latest = attachments } = draft;
 
@@ -801,7 +816,7 @@ const mountComposer = (listId) => {
         },
         onFiles: (files, position) => insertDraftImages(form, draft, files, position),
         onSelectImage: key => selectImage(form, draft, key),
-        onUpdate: (content, images) => updateDraftContent(form, listId, draft, content, images)
+        onUpdate: (markup, images, document) => updateDraftContent(form, listId, draft, markup, images, document)
     });
     form.querySelector('#message-image-menu').addEventListener('keydown', (event) => {
         const { key = '', target = false } = event;
@@ -872,9 +887,16 @@ const reportSelection = (mailing) => {
 };
 
 const refreshDeliveryReport = mailing => pollDelivery(mailing, {
-    load: (id, list) => api('mailing-detail', { params: { id, list } }),
+    load: async (id, list) => ({ ...mailing, ...await loadArchiveReport(id, list) }),
     check: reportSelection,
-    publish: updated => updateState({ mailing: updated }),
+    publish: (updated) => {
+        const { mailing: { state: previous = '' } = {} } = state;
+        const { state: status = '', list_id: listId = '', id = '' } = updated;
+
+        updateState({ mailing: updated });
+
+        if (status === 'paused' && previous !== status) say('Mailing needs attention.', true, `/${activityRoute(listId, id)}`);
+    },
     notify: say
 });
 
@@ -892,7 +914,7 @@ const writeRoute = (route, navigate = false) => {
 
 const showMailing = async (id, navigate = true) => {
     const listId = currentListId();
-    const mailing = await api('mailing-detail', { params: { id, list: listId } });
+    const mailing = await loadArchiveMailing(id, listId);
     const route = activityRoute(listId, id);
     const { hash = '' } = location;
 
@@ -906,7 +928,7 @@ const showMailing = async (id, navigate = true) => {
     if (navigate) focusHeading();
 };
 
-const prepareDraftImage = async (draft, file, requestedFormat = '') => {
+const prepareDraftImage = async (listId, draft, file, requestedFormat = '') => {
     const { id = '', type = '', name = '', file: original = false, format: currentFormat = '', prepared: saved = false } = file;
     const cached = saved || {};
     const { format: savedFormat = '' } = cached;
@@ -929,7 +951,7 @@ const prepareDraftImage = async (draft, file, requestedFormat = '') => {
     data.append('message', JSON.stringify({ id: draftId, format }));
     data.append('images', await editorModule.prepareImageUpload(image, format));
 
-    const uploaded = await prepareImageRequest(data);
+    const uploaded = await prepareImageRequest(listId, data);
     const prepared = { ...uploaded, format };
 
     updateDraft(file, { prepared });
@@ -971,7 +993,7 @@ const headerRoute = () => {
 };
 
 const refreshOverview = async () => {
-    const overview = await api('overview');
+    const overview = await apiGet(listsPath);
     const { user = {}, lists = [] } = overview;
 
     updateState({ overview, user });
@@ -980,7 +1002,7 @@ const refreshOverview = async () => {
 };
 
 const loadList = async (id, view = 'recipients', navigate = false) => {
-    const list = id ? await api('list', { params: { id } }) : {};
+    const list = id ? await apiGet(listPath(id)) : {};
     const { can_manage: manage = false, id: listId = '' } = list;
     const nextView = manage ? view || 'recipients' : 'recipients';
 
@@ -988,7 +1010,9 @@ const loadList = async (id, view = 'recipients', navigate = false) => {
 
     if (nextView === 'compose') editorModule ??= await import('/editor.js');
 
-    updateState({ list, mailing: {}, section: 'list', view: nextView });
+    const activity = nextView === 'activity' ? await loadArchivePage(listId) : {};
+
+    updateState({ list: { ...list, ...activity }, mailing: {}, section: 'list', view: nextView });
     clearSelection('recipients');
 
     const { pathname = '/' } = location;
@@ -999,10 +1023,26 @@ const loadList = async (id, view = 'recipients', navigate = false) => {
     if (navigate) focusHeading();
 };
 
-const loadOwnerData = async (page, offset) => {
-    if (page === 'recipients') return api('all-recipients', { params: { offset } });
+const loadEarlierMailings = async () => {
+    const { list = {}, view = '', mailing = {} } = state;
+    const { id = '', mailings = [], next_cursor: cursor = '' } = list;
 
-    if (page === 'admins') return api('admin-users');
+    if (view !== 'activity' || Object.hasOwn(mailing, 'id') || !cursor) return;
+
+    const { mailings: earlier = [], next_cursor: next = '' } = await loadArchivePage(id, cursor);
+
+    updateState({ list: { ...list, mailings: [...mailings, ...earlier], next_cursor: next } });
+    dashboard();
+
+    const focus = body.querySelector('#command-earlier-mailings') ?? body.querySelector('#mailing-activity-title');
+
+    focus.focus({ preventScroll: true });
+};
+
+const loadOwnerData = async (page, offset) => {
+    if (page === 'recipients') return apiGet(recipientsPath, { offset });
+
+    if (page === 'admins') return apiGet(adminsPath);
 
     return {};
 };
@@ -1103,13 +1143,17 @@ const navigateList = async (hash) => {
         return;
     }
 
-    if (view === 'activity' && detail) {
-        await showMailing(detail);
+    if (view !== 'activity' || !detail) {
+        await loadList(page, view, true);
 
         return;
     }
 
-    await loadList(page, view, true);
+    const { section = 'list' } = state;
+
+    if (section !== 'list' || page !== currentListId()) await loadList(page, view, true);
+
+    await showMailing(detail);
 };
 
 const refreshList = async (requestedView = '') => {
@@ -1202,7 +1246,7 @@ const refreshVisibleAdmins = async () => {
     const { admins: previousAdmins = [] } = previous;
 
     try {
-        const data = await api('admin-users');
+        const data = await apiGet(adminsPath);
         const { ownerData: current = {} } = state;
 
         if (!visibleAdminTable(section) || previous !== current) return;
@@ -1225,18 +1269,28 @@ const refreshVisibleAdmins = async () => {
 
 document.addEventListener('visibilitychange', () => { void refreshVisibleAdmins(); });
 
-const showQueuedMailing = async (id) => {
-    say('Mailing queued. You can close this tab while it sends.');
+const sendStatusMessages = new Map([
+    ['queued', 'Mailing queued. You can close this tab while it sends.'],
+    ['sending', 'Sending is in progress. You can close this tab while it sends.'],
+    ['paused', 'Sending is paused. Review the delivery report in Activity.'],
+    ['awaiting_queue', 'Mailing saved. The background queue is unavailable.'],
+    ['completed', 'Sending is complete. Check Activity for delivery outcomes.']
+]);
+
+const showSendResult = async ({ id = '', state: sendState = '' } = {}) => {
     await refreshList('activity');
     await showMailing(id, false);
     focusHeading();
+    const attention = ['paused', 'awaiting_queue'].includes(sendState);
+    say(sendStatusMessages.get(sendState) ?? 'Mailing saved. Check Activity for delivery status.',
+        attention, attention ? `/${activityRoute(currentListId(), id)}` : '');
 };
 
 const openView = async (view, draft = {}) => {
     if (view === 'compose') editorModule ??= await import('/editor.js');
 
     const listId = currentListId();
-    const { view: current = '', mailing: { id: mailingId = '' } = {} } = state;
+    const { list = {}, view: current = '', mailing: { id: mailingId = '' } = {} } = state;
 
     if (Object.hasOwn(draft, 'subject')) {
         rememberDraft(listId, draft);
@@ -1244,7 +1298,9 @@ const openView = async (view, draft = {}) => {
     }
 
     if (current !== view || mailingId) {
-        updateState({ view, mailing: {} });
+        const activity = view === 'activity' ? await loadArchivePage(listId) : {};
+
+        updateState({ list: { ...list, ...activity }, view, mailing: {} });
         writeRoute(listRoute(listId, view));
         dashboard();
     }
@@ -1254,8 +1310,13 @@ const openView = async (view, draft = {}) => {
     if (tab) tab.focus();
 };
 
+const copyArchivedMailing = async (mailing) => {
+    editorModule ??= await import('/editor.js');
+    await openView('compose', copyMessageDraft(mailing, editorModule.readPortableDraft));
+};
+
 const { boot, forms: accessForms = {} } = createAccessActions({
-    api, publicCard, showLogin, showAdminAccount, showPasswordReset, ownerPasswordHelp,
+    apiGet, apiPost, publicCard, showLogin, showAdminAccount, showPasswordReset, ownerPasswordHelp,
     refreshDashboard, focusHeading, setSession, action: publicAction, token, signupListId
 });
 
@@ -1347,7 +1408,7 @@ const changeRecipientActive = (input) => {
         input.toggleAttribute('disabled', true);
         let sending = Boolean(active);
         try {
-            const { active: updated = false } = await api('set-recipient-active', { data: { list_id: currentListId(), id, active: checked } });
+            const { active: updated = false } = await apiWrite('PATCH', membershipPath(currentListId(), id), { active: checked });
 
             sending = Boolean(updated);
             publishRecipientActive(id, updated);
@@ -1475,7 +1536,7 @@ const readImageFields = ({ elements = {} } = {}) => {
 const saveImageSettings = async (button, draft) => {
     const { form = false } = button;
     const { selectedImage: key = '' } = draft;
-    const file = activeImages(draft).find(item => imageKey(item) === key);
+    const file = draftImage(draft, key);
 
     if (!file || !form) return;
 
@@ -1491,7 +1552,7 @@ const saveImageSettings = async (button, draft) => {
     say('Optimizing image…', true);
 
     try {
-        await prepareDraftImage(draft, file, format);
+        await prepareDraftImage(currentListId(), draft, file, format);
         updateDraft(file, { format });
         editorModule.changeImage(messageEditor, key, { ...settings, revision: crypto.randomUUID() });
         await flushDraftSave();
@@ -1509,11 +1570,11 @@ const saveImageSettings = async (button, draft) => {
 };
 
 export {
-    accessForms, adminInviteDialog, body, boot, changeControl, clearSelection, confirmChange, deliveryProvider, dialog, discardDraft,
+    accessForms, adminInviteDialog, body, boot, changeControl, clearSelection, confirmChange, copyArchivedMailing, deliveryProvider, dialog, discardDraft,
     downloadAttachment, downloadBlob, editSubject, editorModule, findRecipient, focusComposer, focusHeading, focusListPanel, hasMailboxes,
-    importRecipientsDialog, inviteDialog, isOwner, listDialog, listTeamDialog, loadList, messageEditor, navigateList, openDialog, openView,
+    importRecipientsDialog, inviteDialog, isOwner, listDialog, listTeamDialog, loadEarlierMailings, loadList, messageEditor, navigateList, openDialog, openView,
     ownerAddRecipientsDialog, ownerBulkListsDialog, ownerSelection, prepareDraftImage, purgeDatabaseDialog, queueDraftSave,
     recipientSelection, refreshDashboard, refreshList, refreshOverview, refreshOwner, removeDialog, reviewDialog, run, saveImageSettings,
     say, selectedMember, selectedPendingRecipients, selectedRecipient, selectionInputs, setSelection, shareDialog, showAddresses,
-    showImageMenu, showLogin, showQueuedMailing, syncSelection
+    showImageMenu, showLogin, showSendResult, syncSelection
 };

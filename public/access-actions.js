@@ -1,4 +1,5 @@
 import { missingHandler } from './dom.js';
+import { adminAccountPath, confirmPath, passwordResetPath, sessionPath, subscribePath, unsubscribePath } from './requests.js';
 import { confirmationCard, privacyNotice, signupCard, unsubscribeCard } from './subscriber-views.js';
 import { escape, textLink } from './ui.js';
 
@@ -6,23 +7,25 @@ const unavailableMarkup = (message, account) => `<p class="text-slate">${escape(
     ${account ? `<p><a class="${textLink}" href="/">Back to sign in</a></p>` : ''}`;
 
 export const createAccessActions = ({
-    api = missingHandler('api'), publicCard = missingHandler('publicCard'), showLogin = missingHandler('showLogin'), showAdminAccount = missingHandler('showAdminAccount'),
+    apiGet = missingHandler('apiGet'), apiPost = missingHandler('apiPost'),
+    publicCard = missingHandler('publicCard'), showLogin = missingHandler('showLogin'), showAdminAccount = missingHandler('showAdminAccount'),
     showPasswordReset = missingHandler('showPasswordReset'), ownerPasswordHelp = missingHandler('ownerPasswordHelp'), refreshDashboard = missingHandler('refreshDashboard'),
     focusHeading = missingHandler('focusHeading'),
     setSession = missingHandler('setSession'), action: route = '', token = '', signupListId = ''
 } = {}) => {
-    if (typeof api !== 'function' || typeof publicCard !== 'function' || typeof showLogin !== 'function' ||
+    if (typeof apiGet !== 'function' || typeof apiPost !== 'function' ||
+        typeof publicCard !== 'function' || typeof showLogin !== 'function' ||
         typeof showAdminAccount !== 'function' || typeof showPasswordReset !== 'function' || typeof ownerPasswordHelp !== 'function' ||
         typeof refreshDashboard !== 'function' || typeof focusHeading !== 'function' || typeof setSession !== 'function') {
         throw new TypeError('The access workflow needs request, session, and view handlers.');
     }
 
     const showCard = ({ title = '', content = '' } = {}, moveFocus = false) => publicCard(title, content, moveFocus);
-    const loadConfirmation = () => api('confirm', { params: { token } });
+    const loadConfirmation = () => apiGet(confirmPath, { token });
 
     const loadRoute = async () => {
         if (route === 'subscribe') {
-            showCard(signupCard(await api('subscribe', { params: { list: signupListId } })));
+            showCard(signupCard(await apiGet(subscribePath, { list: signupListId })));
 
             return;
         }
@@ -34,7 +37,7 @@ export const createAccessActions = ({
         }
 
         if (route === 'unsubscribe') {
-            const subscription = token ? await api('unsubscribe', { params: { token } }) : false;
+            const subscription = token ? await apiGet(unsubscribePath, { token }) : false;
 
             showCard(unsubscribeCard(subscription));
 
@@ -42,7 +45,7 @@ export const createAccessActions = ({
         }
 
         if (route === 'admin-account') {
-            showAdminAccount(await api('admin-account', { params: { token } }));
+            showAdminAccount(await apiGet(adminAccountPath, { token }));
 
             return;
         }
@@ -53,7 +56,7 @@ export const createAccessActions = ({
             return;
         }
 
-        const { signed_in: signedIn = false } = await api('session');
+        const { signed_in: signedIn = false } = await apiGet(sessionPath);
 
         if (!signedIn) {
             showLogin();
@@ -96,15 +99,15 @@ export const createAccessActions = ({
     };
 
     const login = async ({ data = {} } = {}) => {
-        await acceptSession(await api('login', { data }));
+        await acceptSession(await apiPost(sessionPath, data));
     };
 
     const adminAccount = async ({ data: { password = '' } = {} } = {}) => {
-        await acceptSession(await api('admin-account', { data: { token, password } }), true);
+        await acceptSession(await apiPost(adminAccountPath, { token, password }), true);
     };
 
     const resetPassword = async ({ data = {} } = {}) => {
-        const { preview_mail: preview = false } = await api('reset-admin-password', { data });
+        const { preview_mail: preview = false } = await apiPost(passwordResetPath, data);
         const instructions = preview
             ? 'If an invited admin has already set a password for this email, open the reset link from the mail preview in the server log.'
             : 'If an invited admin has already set a password for this email, they’ll receive a password reset link by email.';
@@ -123,21 +126,20 @@ export const createAccessActions = ({
             return;
         }
 
-        const outcome = await api('confirm', { data: { token } });
+        const outcome = await apiPost(confirmPath, { token });
 
         showCard(confirmationCard({ ...info, ...outcome }), true);
     };
 
-    const unsubscribe = async ({ event: { submitter = false } = {} } = {}) => {
-        const control = submitter || {};
-        const { value: scope = 'list' } = control;
-        const result = await api('unsubscribe', { data: { token, scope } });
+    const unsubscribe = async ({ event: { submitter = {} } = {} } = {}) => {
+        const { value: scope = 'list' } = submitter ?? {};
+        const result = await apiPost(unsubscribePath, { token, scope });
 
         showCard(unsubscribeCard(result), true);
     };
 
     const subscribe = async ({ data: { email = '' } = {} } = {}) => {
-        await api('subscribe', { data: { list_id: signupListId, email } });
+        await apiPost(subscribePath, { list_id: signupListId, email });
         publicCard('Check your inbox',
             '<p class="text-slate">If the address is eligible, you’ll receive an email with a link to confirm your subscription.</p>', true);
     };
