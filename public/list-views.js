@@ -83,10 +83,29 @@ const recipientsView = ({ id: listId = '', recipients = [], name = '', roster_fu
   </section>`;
 };
 
-const composeView = ({ subject = '', confirmed = 0, limit = 93, configured = false, images = '' } = {}) => {
-    const formats = [['bold', 'Bold'], ['italic', 'Italic'], ['underline', 'Underline'], ['heading', 'Heading'],
-        ['bullets', 'Bullets'], ['numbers', 'Numbered list'], ['quote', 'Quote']];
+const formatIcon = path => `<svg class="size-6 shrink-0" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="currentColor">
+    <path fill-rule="evenodd" d="${path}"/>
+  </svg>`;
 
+const textFormats = [
+    ['bold', 'Bold', 'M6 4h6.5C15.4 4 17 5.8 17 8.2c0 1.5-.7 2.7-2 3.4 1.9.6 3 2 3 3.9C18 18.3 16 20 13 20H6zm3.2 2.8v3.6H12a1.8 1.8 0 0 0 0-3.6zm0 6.3v4.1h3.4a2.05 2.05 0 0 0 0-4.1z'],
+    ['italic', 'Italic', 'M10 4h10v3h-3.6l-5.5 10H14v3H4v-3h3.6l5.5-10H10z'],
+    ['underline', 'Underline', 'M6 3h3v8a3 3 0 0 0 6 0V3h3v8a6 6 0 0 1-12 0zM4 19h16v2H4z'],
+    ['heading', 'Heading', 'M2 5h2.5v5.7h5V5H12v14H9.5v-5.8h-5V19H2zm12 7.5a4 4 0 1 1 6.8 2.8L18 18h4v2h-8v-1.7l5.3-4.6A1.9 1.9 0 1 0 16 12.5z']
+];
+const blockFormats = [
+    ['bullets', 'Bulleted list', 'M2 6a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0M2 12a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0M2 18a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0M8 5h14v2H8zm0 6h14v2H8zm0 6h14v2H8z'],
+    ['numbers', 'Numbered list', 'M2 3h2.5v5H3V4.3H2zm0 6.5h3.5v3.1H3.3v.7h2.2v1.2H2v-3.1h2.2v-.7H2zM2 16h3.5v5H2v-1.2h2.2v-.7H3v-1.2h1.2v-.7H2zM8 5h14v2H8zm0 6h14v2H8zm0 6h14v2H8z'],
+    ['quote', 'Quote', 'M4 6h7v7l-3 5H5l3-5H4zm10 0h7v7l-3 5h-3l3-5h-4z']
+];
+const linkIcon = formatIcon('M9 7H7a5 5 0 0 0 0 10h3v-2H7a3 3 0 0 1 0-6h3V7zm5 0h3a5 5 0 0 1 0 10h-3v-2h3a3 3 0 0 0 0-6h-3zM8 11h8v2H8z');
+const imageIcon = formatIcon('M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm0 2v14h14V5zM6 17l3.5-4.5 2 2.5 3-4 3.5 6zM7 9a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0');
+
+const formatButtons = formats => formats.map(([key = '', label = '', path = ''] = []) => `
+    <button class="${formatButton}" type="button" name="format" value="${key}" aria-pressed="false"
+      title="${label}" aria-label="${label}">${formatIcon(path)}</button>`).join('');
+
+const composeView = ({ subject = '', confirmed = 0, limit = 93, configured = false, images = '' } = {}) => {
     return `<section ${tabPanel('compose')} class="${panel} mt-5 p-5 sm:p-6">
     <h2 class="${sectionTitle}">New message</h2>
     <form class="${formStack} mt-5 min-w-0 grid-cols-[minmax(0,1fr)]" id="form-compose">
@@ -94,12 +113,16 @@ const composeView = ({ subject = '', confirmed = 0, limit = 93, configured = fal
       <p id="draft-save-status" class="${help}" role="status">Drafts are saved in this browser.</p>
       <fieldset class="min-w-0">
         <legend id="message-label" class="mb-1.5 text-sm font-semibold">Message</legend>
-        <menu role="list" aria-label="Message formatting" class="flex flex-wrap gap-0.5 rounded-t-md border border-control border-b-line bg-canvas px-1 py-1">
-          ${formats.map(([key = '', label = ''] = []) => `<li><button class="${formatButton}" type="button" name="format" value="${key}" aria-pressed="false">${label}</button></li>`).join('')}
-          <li><button class="${formatButton}" type="button" aria-expanded="false" aria-pressed="false" aria-controls="message-link-fields">Link</button></li>
-          <li>
+        <menu role="list" aria-label="Message formatting" class="flex flex-wrap gap-y-0.5 rounded-t-md border border-control border-b-line bg-canvas p-1
+            *:flex *:flex-wrap sm:gap-0.5 sm:divide-x sm:divide-line sm:*:gap-0.5">
+          <li class="sm:pe-1">${formatButtons(textFormats)}</li>
+          <li class="sm:px-1">${formatButtons(blockFormats)}</li>
+          <li class="sm:ps-1">
+            <button class="${formatButton}" type="button" aria-expanded="false" aria-pressed="false" aria-controls="message-link-fields"
+              title="Link" aria-label="Link">${linkIcon}</button>
             <input id="message-images" class="peer sr-only" type="file" accept="image/*,.heic,.heif,.avif,.tif,.tiff,.jp2,.jxl" multiple>
-            <label class="${quiet} cursor-pointer peer-focus-visible:outline-2 peer-focus-visible:outline-offset-3 peer-focus-visible:outline-oxblood" for="message-images">${plus} Insert image</label>
+            <label class="${formatButton} peer-focus-visible:outline-2 peer-focus-visible:outline-offset-3 peer-focus-visible:outline-oxblood"
+              for="message-images" title="Insert image">${imageIcon}<span class="sr-only">Insert image</span></label>
           </li>
         </menu>
         <fieldset id="message-link-fields" class="border-x border-control border-b border-b-line bg-parchment/60 p-3" hidden>
