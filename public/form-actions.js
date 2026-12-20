@@ -1,11 +1,12 @@
 import { restoreBackupFile } from './backup-restore.js';
+import { directoryInvitations, sendInvitations } from './bulk-invitations.js';
 import { createComposeActions } from './compose-actions.js';
 import { purgeDrafts } from './compose-drafts.js';
 import { apiPost, apiWrite, currentListId, state, updateState } from './controller-state.js';
 import {
-    body, clearSelection, deliveryProvider, dialog, discardDraft, editorModule, focusHeading, focusListPanel, loadList, messageEditor, ownerSelection,
+    body, clearSelection, dialog, discardDraft, editorModule, focusHeading, focusListPanel, invitationDestination, loadList, messageEditor, ownerSelection,
     prepareDraftImage, queueDraftSave, recipientSelection, refreshDashboard, refreshList, refreshOverview, refreshOwner, reviewDialog, say,
-    selectedRecipient, showImageMenu, showSendResult, syncSelection
+    searchMessageId, selectedRecipient, showImageMenu, showSendResult, syncSelection
 } from './dashboard.js';
 import { setControlValue } from './dom.js';
 import { adminPath, adminsPath, databasePurgePath, listPath, listsPath, membershipPath, membershipsPath, recipientsPath } from './requests.js';
@@ -34,32 +35,31 @@ const ownerEditLists = async ({
     say(removed ? `${removed} lists deleted.` : `${updated} lists updated.`);
 };
 
-const ownerSelectedEmails = () => {
+const ownerInviteRecipients = async ({ data: { list_id: listId = '' } = {} } = {}) => {
     const { ownerData: { recipients = [] } = {} } = state;
+    const targets = directoryInvitations(recipients, ownerSelection, listId);
+    const skipped = ownerSelection.size - targets.length;
 
-    return recipients.filter(({ id = '' } = {}) => ownerSelection.has(id)).map(({ email = '' } = {}) => email).join(',');
+    if (!targets.length) throw new Error('Everyone selected is already confirmed on this list.');
+
+    dialog.close();
+    const summary = await sendInvitations(targets, invitationDestination(), (target, position) => {
+        say(`Queuing invitation ${position} of ${targets.length}…`, true);
+
+        return apiPost(membershipsPath(listId), target);
+    });
+
+    await refreshOwner('recipients');
+    say(skipped ? `${summary} ${skipped} already confirmed on this list.` : summary);
 };
 
-const refreshImportedRecipients = async (owner) => {
-    if (owner) {
-        await refreshOwner('recipients');
-
-        return;
-    }
-
-    await refreshList('recipients');
-    focusListPanel();
-};
-
-const importRecipients = async ({ data: { emails: submitted = '', list_id: targetList = '' } = {}, action = '' } = {}) => {
-    const owner = action === 'owner-add-to-list';
-    const emails = owner ? ownerSelectedEmails() : submitted;
-    const listId = owner ? targetList : currentListId();
-    const { added = 0, existing = 0, inactive = 0 } = await apiPost(`${membershipsPath(listId)}/import`, { emails });
+const importRecipients = async ({ data: { emails = '' } = {} } = {}) => {
+    const { added = 0, existing = 0, inactive = 0 } = await apiPost(`${membershipsPath(currentListId())}/import`, { emails });
     const paused = inactive ? ` ${inactive} added with sending turned off.` : '';
 
     dialog.close();
-    await refreshImportedRecipients(owner);
+    await refreshList('recipients');
+    focusListPanel();
     say(`${added} pending memberships added. ${existing} addresses were already on the list.${paused}`);
 };
 
@@ -106,7 +106,7 @@ const inviteAdminForm = async ({ data = {} } = {}) => {
     await apiPost(adminsPath, data);
     dialog.close();
     await refreshOwner('admins');
-    say('Administrator invitation sent.');
+    say(`Administrator invitation queued for ${invitationDestination()}.`);
 };
 
 const restartPromotion = async (listId, recipientId, error) => {
@@ -152,7 +152,7 @@ const promoteMemberForm = async ({ data = {} } = {}) => {
     if (listId) {
         await loadList(listId);
         focusListPanel();
-        say('Co-admin invitation sent.');
+        say(`Co-admin invitation queued for ${invitationDestination()}.`);
 
         return;
     }
@@ -163,7 +163,7 @@ const promoteMemberForm = async ({ data = {} } = {}) => {
 
     if (selectAllControl) selectAllControl.focus();
 
-    say('Administrator invitation sent.');
+    say(`Administrator invitation queued for ${invitationDestination()}.`);
 };
 
 const removeAdminForm = async ({ data: { id = '' } = {} } = {}) => {
@@ -232,7 +232,7 @@ const inviteForm = async ({ data = {} } = {}) => {
     dialog.close();
     await refreshList();
     body.querySelector('#list-panel').focus();
-    say(`Invitation accepted by ${deliveryProvider()}.`);
+    say(`Invitation queued for ${invitationDestination()}.`);
 };
 
 const removeRecipientForm = async ({ data: { id = '' } = {} } = {}) => {
@@ -264,7 +264,8 @@ const dispatchForm = (action, details = {}) => {
         case 'owner-delete-lists': return ownerEditLists(details);
         case 'owner-purge-recipients': return ownerPurgeRecipientsForm();
         case 'import-recipients': return importRecipients(details);
-        case 'owner-add-to-list': return importRecipients(details);
+        case 'owner-add-to-list': return ownerInviteRecipients(details);
+        case 'smtp-receipts': return searchMessageId(details);
         case 'bulk-remove': return bulkRemoveForm();
         case 'invite': return inviteForm(details);
         case 'remove-recipient': return removeRecipientForm(details);

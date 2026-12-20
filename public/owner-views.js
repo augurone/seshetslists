@@ -1,10 +1,14 @@
+import { bounceLink, bounceNotice, receiptSearchLink, smtpResult } from './smtp-receipts.js';
 import {
-    activeCountLabel, alertLine, danger, emptyText, escape, field, formStack, heading, help, input, inviteAction, listRoute, mailIcon, menuStrip, navItem,
+    activeCountLabel, activityRoute, alertLine, danger, dateTime, emptyText, escape, field, formStack, heading, help, input, inviteAction, listRoute, mailIcon, menuStrip, navItem,
     notice, panel, panelHeader, plus, primary, quiet, recordActions, recordLabel, recordPicker, removeAction,
     scrollTable, secondary, sectionTitle, selectableRecordTitle, subtitle, textLink, trashIcon
 } from './ui.js';
 
-export const ownerPages = { lists: 'Lists', recipients: 'Recipients', admins: 'Administrators', backup: 'Backup' };
+export const ownerPages = {
+    lists: 'Lists', recipients: 'Recipients', 'registration-mail': 'Registration mail', 'smtp-receipts': 'Message-ID search',
+    bounces: 'Bounces', admins: 'Administrators', backup: 'Backup'
+};
 
 const ownerPicker = (selection, id, label) => `<label class="inline-flex size-8 items-center justify-center">
     <input class="size-4 accent-ruby" type="checkbox" name="owner-selection" value="${escape(id)}"${selection.has(id) ? ' checked' : ''}>
@@ -66,28 +70,177 @@ const ownerLists = ({ lists = [], active_recipient_limit: limit = 93 } = {}, { s
   </section>`;
 };
 
-const ownerRecipients = ({ recipients = [], offset = 0, more = false } = {}, { selected = new Set(), controls = '' } = {}) => {
-    const rows = recipients.map(({ id = '', email = '', lists = 0, confirmed_lists: confirmed = [] } = {}) => {
-        const links = confirmed.map(({ id: listId = '', name = '' } = {}) => `<a class="${textLink}" href="/${escape(listRoute(listId))}">${escape(name)}</a>`);
+const ownerPagination = (page, label, offset, more) => {
+    if (!offset && !more) return '';
 
+    return `<nav class="flex flex-wrap items-center gap-3 border-t border-line px-5 py-3" aria-label="${label}">
+      ${offset ? `<a class="${quiet}" href="/#owner/${page}/${Math.max(0, offset - 100)}">Previous page</a>` : ''}
+      <p class="${help}">Page ${1 + Math.floor(offset / 100)}</p>
+      ${more ? `<a class="${quiet}" href="/#owner/${page}/${offset + 100}">Next page</a>` : ''}</nav>`;
+};
+
+const membershipLinks = lists => lists.map(({ id = '', name = '' } = {}) => `<a class="${textLink}" href="/${escape(listRoute(id))}">${escape(name)}</a>`).join(', ') || '—';
+
+const ownerRecipients = ({ recipients = [], offset = 0, more = false } = {}, { selected = new Set(), controls = '' } = {}) => {
+    const rows = recipients.map(({ id = '', email = '', lists = 0, confirmed_lists: confirmed = [], pending_lists: pending = [] } = {}) => {
         return `<tr role="row">
           <td class="${recordPicker}" role="cell">${ownerPicker(selected, id, email)}</td>
           <th scope="row" role="rowheader" class="${selectableRecordTitle} wrap-anywhere">${escape(email)}</th>
           <td role="cell">${recordLabel('Lists')}${lists}</td>
-          <td class="wrap-anywhere" role="cell">${recordLabel('Confirmed memberships')}${links.join(', ') || '—'}</td>
+          <td class="wrap-anywhere" role="cell">${recordLabel('Confirmed')}${membershipLinks(confirmed)}</td>
+          <td class="wrap-anywhere" role="cell">${recordLabel('Pending')}${membershipLinks(pending)}</td>
         </tr>`;
     });
 
     return `<section class="${panel} mt-5" aria-labelledby="owner-recipients-title">
     <header class="${panelHeader}"><h2 id="owner-recipients-title" class="${sectionTitle}">All recipients</h2></header>
     ${rows.length ? controls + scrollTable('All recipients',
-        ['<span class="sr-only">Select</span>', 'Email address', 'Lists', 'Confirmed memberships'], rows.join(''))
+        ['<span class="sr-only">Select</span>', 'Email address', 'Lists', 'Confirmed', 'Pending'], rows.join(''))
         : `<p class="${emptyText}">No recipients to show.</p>`}
-    ${offset || more ? `<nav class="flex flex-wrap items-center gap-3 border-t border-line px-5 py-3" aria-label="Recipient pages">
-      ${offset ? `<a class="${quiet}" href="/#owner/recipients/${offset - 100}">Previous page</a>` : ''}
-      <p class="${help}">Page ${1 + offset / 100}</p>
-      ${more ? `<a class="${quiet}" href="/#owner/recipients/${offset + 100}">Next page</a>` : ''}</nav>` : ''}
+    ${ownerPagination('recipients', 'Recipient pages', offset, more)}
   </section>`;
+};
+
+const receiptSource = (kind, source, listId, mailingId) => {
+    const signup = source === 'signup' ? 'Signup' : 'Invitation';
+
+    if (!kind) return signup;
+
+    if (kind === 'registration') return `<a class="${textLink}" href="/#owner/registration-mail">${source ? signup : 'Registration'}</a>`;
+
+    if (kind === 'announcement' && (!listId || !mailingId)) return 'Announcement';
+
+    if (kind === 'announcement') {
+        return `<a class="${textLink}" href="/${escape(activityRoute(listId, mailingId))}">Announcement</a>`;
+    }
+
+    return kind === 'password_reset' ? 'Password reset' : 'Admin invitation';
+};
+
+const receiptRow = ({
+    email = '', list_name: list = '', sender_email: sender = '', source = '', resend = false, attempted_at: attempted = 0, retry = false,
+    kind = '', list_id: listId = '', mailing_id: mailingId = '', subject = '', ...result
+} = {}) => {
+    const request = receiptSource(kind, source, listId, mailingId);
+    const retryLabel = kind === 'announcement' ? 'Retry' : 'Automatic retry';
+
+    return `<tr role="row">
+      <th scope="row" role="rowheader" class="wrap-anywhere lg:w-1/4">${escape(email || 'Address unavailable')}</th>
+      <td role="cell" class="wrap-anywhere lg:w-1/5">${recordLabel('List and sender')}${escape(list || '—')}
+        <span class="mt-1 block text-xs text-slate">${escape(sender)}</span></td>
+      <td role="cell" class="wrap-anywhere lg:w-1/5">${recordLabel('Request')}${request}${resend ? ' · Resend' : ''}${retry ? ` · ${retryLabel}` : ''}
+        ${subject ? `<p class="mt-1">${escape(subject)}</p>` : ''}
+        <span class="mt-1 block text-xs text-slate">${dateTime(attempted)}</span></td>
+      <td role="cell" class="wrap-anywhere max-lg:col-span-full">${recordLabel('Result')}${smtpResult(result)}</td>
+    </tr>`;
+};
+
+const receiptTable = (events, title, empty) => events.length
+    ? scrollTable(title, ['Recipient', 'List and sender', 'Request', 'Result'], events.map(receiptRow).join(''))
+    : `<p class="${emptyText}">${empty}</p>`;
+
+const receiptSearch = ({ messageId = '', events = [], offset = 0, more = false } = {}) => {
+    const results = messageId ? `<section class="${panel} mt-5" aria-labelledby="receipt-results-title">
+      <header class="${panelHeader}"><h2 id="receipt-results-title" class="${sectionTitle}">Matching attempts</h2>
+        <code class="wrap-anywhere text-sm text-slate">${escape(messageId)}</code></header>
+      ${receiptTable(events, 'Matching attempts', 'No recorded SMTP attempts match this Message-ID.')}
+      ${ownerPagination('smtp-receipts', 'Message-ID search pages', offset, more)}
+    </section>` : '';
+
+    return `<form class="${panel} mt-5 grid gap-3 p-5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end sm:p-6" id="form-smtp-receipts" method="post" autocomplete="off">
+      <label class="${field}">Message-ID
+        <input class="${input}" type="text" name="message_id" required spellcheck="false" autocapitalize="none"
+          aria-describedby="message-id-help" value="${escape(messageId)}" placeholder="&lt;example@mail.example&gt;"></label>
+      <div class="flex flex-wrap gap-2">
+        <button class="${primary}" type="submit">Search</button>
+        <button class="${quiet}" type="button" id="command-clear-receipt-search">Clear</button>
+        ${bounceLink}
+      </div>
+      <p class="${help} sm:col-span-2" id="message-id-help">Paste the original email’s Message-ID, with or without angle brackets. The bounce notice has its own ID.
+        Search covers registrations, announcements, admin invitations and password resets.</p>
+      <p class="text-sm text-oxblood empty:sr-only sm:col-span-2" role="alert"></p>
+    </form>${results}`;
+};
+
+const registrationMail = ({ events = [], offset = 0, more = false } = {}) => {
+    return `<section class="${panel} mt-5" aria-labelledby="registration-mail-title">
+    <header class="px-5 py-5 sm:px-6">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="registration-mail-title" class="${sectionTitle}">Signups and invitations</h2>
+        <div class="flex flex-wrap gap-3">${receiptSearchLink}${bounceLink}
+          <a class="${secondary}" href="/#owner/registration-mail${offset ? `/${offset}` : ''}">Refresh report</a></div>
+      </div>
+      <p class="${help} mt-2">The queue retries temporary failures once after an hour. Each automatic retry appears in a separate row.
+        SMTP acceptance does not guarantee inbox delivery. Matched delivery notices appear beside the original SMTP result.</p>
+    </header>
+    ${receiptTable(events, 'Registration mail', 'No registration mail to show.')}
+    ${ownerPagination('registration-mail', 'Registration mail pages', offset, more)}
+  </section>`;
+};
+
+const mailboxRow = ({ sender_email: sender = '', last_checked_at: checked = 0, error = '', busy = false, more = false } = {}) => {
+    const status = [
+        busy ? 'Check in progress' : '',
+        error ? `<span class="text-oxblood">${escape(error)}</span>` : '',
+        more ? 'More messages to check' : ''
+    ].filter(Boolean);
+
+    return `<tr role="row">
+      <th scope="row" role="rowheader" class="wrap-anywhere">${escape(sender)}</th>
+      <td role="cell">${recordLabel('Last successful check')}${checked ? dateTime(checked) : 'No successful checks'}</td>
+      <td role="cell" class="wrap-anywhere">${recordLabel('Status')}${status.join(' · ') || '—'}</td>
+    </tr>`;
+};
+
+const bounceRow = ({
+    matched = false, email = '', sender_email: sender = '', message_id: messageId = '', kind = '', retry = false,
+    list_name: list = '', list_id: listId = '', mailing_id: mailingId = '', subject = '', ...result
+} = {}) => {
+    const { source = '' } = result;
+    const request = matched && kind ? receiptSource(kind, source, listId, mailingId) : '';
+
+    return `<tr role="row">
+      <th scope="row" role="rowheader" class="wrap-anywhere lg:w-1/4">
+        ${matched ? escape(email || 'Address unavailable') : 'Unmatched notice'}
+        <span class="mt-1 block text-xs font-normal text-slate">Mailbox ${escape(sender)}</span></th>
+      <td role="cell" class="wrap-anywhere lg:w-1/3">${recordLabel('Original message')}
+        ${request}${matched && retry ? ' · Retry' : ''}
+        ${matched && list ? `<p class="mt-1">${escape(list)}</p>` : ''}
+        ${matched && subject ? `<p class="mt-1">${escape(subject)}</p>` : ''}
+        <p class="mt-1 text-xs text-slate">${messageId ? `Message-ID <code>${escape(messageId)}</code>` : 'Message-ID unavailable'}</p></td>
+      <td role="cell" class="wrap-anywhere max-lg:col-span-full">${recordLabel('Delivery notice')}${bounceNotice(result)}</td>
+    </tr>`;
+};
+
+const bounceReport = ({
+    enabled = false, automatic = false, reason = '', mailboxes = [], events = [], offset = 0, more = false,
+    checked = false, added = 0, failed = 0, busy = 0
+} = {}) => {
+    const mode = automatic ? 'Daily mailbox checks are on.' : 'Manual checks only.';
+    const summary = checked === false ? '' : `<p role="status" class="${help} px-5 pb-4 sm:px-6">
+        Mailboxes checked ${escape(checked)} · New notices ${escape(added)} · Errors ${escape(failed)} · Already running ${escape(busy)}</p>`;
+
+    return `<section class="${panel} mt-5" aria-labelledby="bounce-mailboxes-title">
+      <header class="${panelHeader}">
+        <div><h2 id="bounce-mailboxes-title" class="${sectionTitle}">Sending mailboxes</h2>
+          <p class="${help} mt-1 wrap-anywhere">${enabled ? mode : 'Mailbox checks are off.'} ${escape(reason)}</p></div>
+        <button class="${primary}" type="button" id="command-check-bounces"${enabled ? '' : ' disabled'}>Check mailboxes</button>
+      </header>
+      ${summary}
+      ${mailboxes.length ? scrollTable('Sending mailboxes', ['Mailbox', 'Last successful check', 'Status'], mailboxes.map(mailboxRow).join(''))
+        : `<p class="${emptyText}">No mailboxes available to check.</p>`}
+    </section>
+    <section class="${panel} mt-5" aria-labelledby="bounce-notices-title">
+      <header class="${panelHeader}">
+        <h2 id="bounce-notices-title" class="${sectionTitle}">Delivery notices</h2>
+        <div class="flex flex-wrap gap-3">${receiptSearchLink}
+          <a class="${secondary}" href="/#owner/bounces${offset ? `/${offset}` : ''}">Refresh report</a></div>
+      </header>
+      <p class="${help} px-5 pb-4 sm:px-6">Unmatched notices could not be linked to a recorded send. A missing notice does not confirm delivery.</p>
+      ${events.length ? scrollTable('Delivery notices', ['Recipient', 'Original message', 'Delivery notice'], events.map(bounceRow).join(''))
+        : `<p class="${emptyText}">No delivery notices to show.</p>`}
+      ${ownerPagination('bounces', 'Bounce pages', offset, more)}
+    </section>`;
 };
 
 export const adminOptions = (admins = [], selected = '', placeholder = 'App owner') => {
@@ -99,7 +252,7 @@ export const adminOptions = (admins = [], selected = '', placeholder = 'App owne
 export const ownerAdminTable = (admins = [], primaryOwner = false) => {
     if (!admins.length) return `<p class="${emptyText}">Invited administrators will appear here.</p>`;
 
-    const rows = admins.map(({ id = '', name = '', email = '', status = '', coowner = false } = {}) => {
+    const rows = admins.map(({ id = '', name = '', email = '', status = '', coowner = false, invitation = false } = {}) => {
         const key = escape(id);
         const label = escape(name);
         const resend = status === 'invited' ? `<button class="${inviteAction}" id="command-resend-admin--${key}" type="button"
@@ -110,7 +263,8 @@ export const ownerAdminTable = (admins = [], primaryOwner = false) => {
         return `<tr role="row">
           <th scope="row" role="rowheader" class="wrap-anywhere">${label}</th>
           <td role="cell" class="max-lg:col-span-full wrap-anywhere">${escape(email)}</td>
-          <td role="cell">${coowner ? 'Co-owner · ' : ''}${status === 'active' ? 'Active' : 'Invited'}</td>
+          <td role="cell" class="wrap-anywhere max-lg:col-span-full">${coowner ? 'Co-owner · ' : ''}${status === 'active' ? 'Active' : 'Invited'}
+            ${invitation ? `<div class="mt-1 text-xs">${smtpResult(invitation)}</div>` : ''}</td>
           <td role="cell" class="${recordActions}${resend || remove ? '' : ' max-lg:sr-only'}">
             <div class="flex flex-wrap items-center gap-1 lg:flex-nowrap">${resend}${remove}</div></td>
         </tr>`;
@@ -126,6 +280,7 @@ const ownerAdmins = ({ admins = [] } = {}, primaryOwner = false) => {
     return `<section class="${panel} mt-5" aria-labelledby="administrators-title">
     <header class="${panelHeader}"><h2 id="administrators-title" class="${sectionTitle}">Administrator accounts</h2>
       <menu role="list" aria-label="Administrator actions" class="flex flex-wrap gap-2">
+        <li><a class="${quiet}" href="/#owner/admins">Refresh status</a></li>
         <li><button class="${secondary}" type="button" id="command-export-recovery-log">Download recovery log</button></li>
         <li><button class="${primary}" type="button" id="command-invite-admin">${plus} Invite admin</button></li>
       </menu></header>
@@ -166,6 +321,12 @@ const ownerContent = ({ page = '', overview = {}, data = {}, primaryOwner = fals
     if (page === 'lists') return ownerLists(overview, { selected, controls });
 
     if (page === 'recipients') return ownerRecipients(data, { selected, controls });
+
+    if (page === 'registration-mail') return registrationMail(data);
+
+    if (page === 'smtp-receipts') return receiptSearch(data);
+
+    if (page === 'bounces') return bounceReport(data);
 
     if (page === 'admins') return ownerAdmins(data, primaryOwner);
 

@@ -14,8 +14,9 @@ import { loadArchiveMailing, loadArchivePage, loadArchiveReport, pollDelivery } 
 import { mailingDetail, recipientCountLabel, reviewMailingForm } from './mailing-views.js';
 import { maxMessageImages, messageLink, recipientOverageMessage } from './message-limits.js';
 import { addressesView, adminOptions, ownerAdminTable, ownerPages, ownerView } from './owner-views.js';
-import { adminsPath, listPath, listsPath, mailingAttachmentPath, membershipPath, recipientsPath } from './requests.js';
+import { adminsPath, bounceCheckPath, bouncesPath, listPath, listsPath, mailingAttachmentPath, membershipPath, recipientsPath, registrationMailPath } from './requests.js';
 import { copyMessageDraft, createMessageImagePreviews } from './sent-images.js';
+import { loadReceiptSearch } from './smtp-receipts.js';
 import {
     actions, activityRoute, alertLine, danger, dashboardLayout, dialogFormActions, escape, field, formStack, heading, help, input,
     listRoute, primary, quiet, secondary, sectionTitle, subtitle, textLink
@@ -57,10 +58,10 @@ const setSelection = (scope, selection) => {
 
 const clearSelection = scope => setSelection(scope, new Set());
 
-const deliveryProvider = () => {
+const invitationDestination = () => {
     const { overview: { preview_mail: preview = false } = {} } = state;
 
-    return preview ? 'the mail preview' : 'the SMTP server';
+    return preview ? 'preview' : 'delivery';
 };
 
 const say = (message, persistent = false, link = '') => {
@@ -132,7 +133,8 @@ const publicCard = (title, content, moveFocus = false) => {
 
 const showLogin = (message = '', moveFocus = false, email = '') => {
     clearSession();
-    updateState({ list: {}, mailing: {}, user: {}, overview: { lists: [], senders: [], forwarders: [] } });
+    clearSelection('owner');
+    updateState({ list: {}, mailing: {}, user: {}, ownerData: {}, section: 'list', overview: { lists: [], senders: [], forwarders: [] } });
     clearDrafts();
 
     if (dialog.open) dialog.close();
@@ -561,8 +563,9 @@ const ownerAddRecipientsDialog = () => {
     openDialog('Add selected recipients to a list', `<form class="${formStack}" id="form-owner-add-to-list">
     <label class="${field}">Mailing list<select class="${input}" name="list_id" required autofocus>
       <option value="" selected disabled>Choose a list</option>${lists.map(({ id = '', name = '' } = {}) => `<option value="${escape(id)}">${escape(name)}</option>`).join('')}</select></label>
-    <p class="${help}">New memberships stay pending until their recipients confirm an invitation.</p>
-    ${dialogFormActions('Add selected recipients', { autofocus: false })}
+    <p class="${help}">The app will queue a confirmation email for each selected recipient, including pending members.
+      Anyone already confirmed on this list will be skipped.</p>
+    ${dialogFormActions('Send invitations', { autofocus: false })}
   </form>`);
 };
 
@@ -886,6 +889,16 @@ const reportSelection = (mailing) => {
     return busy ? 'busy' : 'ready';
 };
 
+const clearDeniedReport = () => {
+    const { section = '', ownerPage = '', mailing: { deliveries = [] } = {} } = state;
+    const report = section === 'owner' && ['registration-mail', 'smtp-receipts', 'bounces', 'admins'].includes(ownerPage);
+
+    if (!report && !deliveries.some(delivery => Object.hasOwn(delivery, 'attempts'))) return;
+
+    updateState({ ownerData: {}, mailing: {} });
+    dashboard();
+};
+
 const refreshDeliveryReport = mailing => pollDelivery(mailing, {
     load: async (id, list) => ({ ...mailing, ...await loadArchiveReport(id, list) }),
     check: reportSelection,
@@ -897,7 +910,10 @@ const refreshDeliveryReport = mailing => pollDelivery(mailing, {
 
         if (status === 'paused' && previous !== status) say('Mailing needs attention.', true, `/${activityRoute(listId, id)}`);
     },
-    notify: say
+    notify: (message) => {
+        clearDeniedReport();
+        say(message);
+    }
 });
 
 const writeRoute = (route, navigate = false) => {
@@ -1012,7 +1028,7 @@ const loadList = async (id, view = 'recipients', navigate = false) => {
 
     const activity = nextView === 'activity' ? await loadArchivePage(listId) : {};
 
-    updateState({ list: { ...list, ...activity }, mailing: {}, section: 'list', view: nextView });
+    updateState({ list: { ...list, ...activity }, mailing: {}, ownerData: {}, section: 'list', view: nextView });
     clearSelection('recipients');
 
     const { pathname = '/' } = location;
@@ -1039,26 +1055,60 @@ const loadEarlierMailings = async () => {
     focus.focus({ preventScroll: true });
 };
 
-const loadOwnerData = async (page, offset) => {
+const loadOwnerData = async (page, offset, { query = false, check = false } = {}) => {
     if (page === 'recipients') return apiGet(recipientsPath, { offset });
+
+    if (page === 'registration-mail') return apiGet(registrationMailPath, { offset });
+
+    if (page === 'bounces') return check ? apiPost(bounceCheckPath, {}) : apiGet(bouncesPath, { offset });
+
+    if (page === 'smtp-receipts') {
+        const { ownerData: { messageId = '' } = {} } = state;
+        const value = query === false ? messageId : query;
+
+        return value ? loadReceiptSearch(apiGet, value, offset) : {};
+    }
 
     if (page === 'admins') return apiGet(adminsPath);
 
     return {};
 };
 
-const loadOwnerPage = async (page, offset = 0, navigate = false) => {
+const loadOwnerPage = async (page, offset = 0, navigate = false, options = {}) => {
     if (!isOwner() || !Object.hasOwn(ownerPages, page)) return;
 
-    const data = await loadOwnerData(page, offset);
-    const recipientOffset = page === 'recipients' && offset ? `/${offset}` : '';
+    const data = await loadOwnerData(page, offset, options).catch((error) => {
+        const { status = 0 } = error;
+
+        if (status === 403) clearDeniedReport();
+
+        throw error;
+    });
+    const { offset: loadedOffset = 0 } = data;
+    const pageOffset = loadedOffset ? `/${loadedOffset}` : '';
 
     clearSelection('owner');
     updateState({ section: 'owner', mailing: {}, ownerPage: page, ownerData: data });
-    writeRoute(`#owner/${page}${recipientOffset}`, navigate);
+    writeRoute(`#owner/${page}${pageOffset}`, navigate);
     dashboard();
 
     if (navigate) focusHeading();
+};
+
+const searchMessageId = ({ data: { message_id: query = '' } = {} } = {}) => loadOwnerPage('smtp-receipts', 0, true, { query });
+
+const checkBounces = async () => {
+    const { section = '', ownerPage = '', ownerData: { enabled = false } = {} } = state;
+
+    if (!isOwner() || section !== 'owner' || ownerPage !== 'bounces' || !enabled) return;
+
+    say('Checking mailboxes…', true);
+
+    try {
+        await loadOwnerPage('bounces', 0, true, { check: true });
+    } finally {
+        say('');
+    }
 };
 
 const showAddresses = (navigate = false) => {
@@ -1066,7 +1116,7 @@ const showAddresses = (navigate = false) => {
 
     const { hash = '' } = location;
 
-    updateState({ section: 'addresses', mailing: {} });
+    updateState({ section: 'addresses', mailing: {}, ownerData: {} });
 
     if (navigate && hash !== '#addresses') writeRoute('#addresses', true);
 
@@ -1261,7 +1311,9 @@ const refreshVisibleAdmins = async () => {
     } catch (error) {
         const { isConnected = false } = section;
         const { hidden = false } = document;
-        const { message = '' } = error;
+        const { message = '', status = 0 } = error;
+
+        if (isConnected && [401, 403].includes(status)) clearDeniedReport();
 
         if (isConnected && !hidden) say(message);
     }
@@ -1570,11 +1622,11 @@ const saveImageSettings = async (button, draft) => {
 };
 
 export {
-    accessForms, adminInviteDialog, body, boot, changeControl, clearSelection, confirmChange, copyArchivedMailing, deliveryProvider, dialog, discardDraft,
+    accessForms, adminInviteDialog, body, boot, changeControl, checkBounces, clearSelection, confirmChange, copyArchivedMailing, dialog, discardDraft, invitationDestination,
     downloadAttachment, downloadBlob, editSubject, editorModule, findRecipient, focusComposer, focusHeading, focusListPanel, hasMailboxes,
     importRecipientsDialog, inviteDialog, isOwner, listDialog, listTeamDialog, loadEarlierMailings, loadList, messageEditor, navigateList, openDialog, openView,
     ownerAddRecipientsDialog, ownerBulkListsDialog, ownerSelection, prepareDraftImage, purgeDatabaseDialog, queueDraftSave,
     recipientSelection, refreshDashboard, refreshList, refreshOverview, refreshOwner, removeDialog, reviewDialog, run, saveImageSettings,
-    say, selectedMember, selectedPendingRecipients, selectedRecipient, selectionInputs, setSelection, shareDialog, showAddresses,
+    say, searchMessageId, selectedMember, selectedPendingRecipients, selectedRecipient, selectionInputs, setSelection, shareDialog, showAddresses,
     showImageMenu, showLogin, showSendResult, syncSelection
 };

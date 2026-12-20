@@ -123,8 +123,16 @@ export const tabPanel = view => `id="list-panel" role="tabpanel" aria-labelledby
 const deliveryStatuses = {
     confirmed: ['Confirmed', 'bg-dew text-leaf'],
     pending: ['Pending', 'bg-parchment text-bronze'],
+    queued: ['Queued', 'bg-parchment text-bronze'],
+    retry_scheduled: ['Retry scheduled', 'bg-parchment text-bronze'],
+    deferred: ['Deferred', 'bg-parchment text-bronze'],
+    cancelled: ['Cancelled', 'bg-mist text-slate'],
+    preview: ['Preview only', 'bg-mist text-slate'],
     sending: ['Sending', 'bg-parchment text-bronze'],
     accepted: ['Accepted by SMTP', 'bg-dew text-leaf'],
+    notice_failed: ['Delivery failed', 'bg-blush text-oxblood'],
+    notice_delayed: ['Delivery delayed', 'bg-parchment text-bronze'],
+    notice_delivered: ['Reported delivered', 'bg-dew text-leaf'],
     failed: ['Failed', 'bg-blush text-oxblood'],
     unknown: ['Outcome unknown', 'bg-blush text-oxblood'],
     skipped: ['Skipped', 'bg-mist text-slate']

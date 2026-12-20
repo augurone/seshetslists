@@ -1,10 +1,11 @@
+import { sendInvitations } from './bulk-invitations.js';
 import { draftFor } from './compose-drafts.js';
 import { apiGetFile, apiPost, apiWrite, currentListId, state } from './controller-state.js';
 import {
-    adminInviteDialog, body, confirmChange, copyArchivedMailing, deliveryProvider, dialog, discardDraft, downloadAttachment, downloadBlob, editorModule, findRecipient,
+    adminInviteDialog, body, checkBounces, confirmChange, copyArchivedMailing, dialog, discardDraft, downloadAttachment, downloadBlob, editorModule, findRecipient, invitationDestination,
     focusComposer, focusListPanel, hasMailboxes, importRecipientsDialog, inviteDialog, isOwner, listDialog, loadEarlierMailings, loadList, messageEditor,
     openDialog, ownerAddRecipientsDialog, ownerBulkListsDialog, ownerSelection, purgeDatabaseDialog, recipientSelection,
-    refreshList, refreshOverview, refreshOwner, removeDialog, say, selectedMember, selectedPendingRecipients, selectionInputs, setSelection, showAddresses,
+    refreshList, refreshOverview, refreshOwner, removeDialog, say, searchMessageId, selectedMember, selectedPendingRecipients, selectionInputs, setSelection, showAddresses,
     showLogin, showSendResult, syncSelection
 } from './dashboard.js';
 import { adminsPath, backupExportPath, listPath, mailingPath, membershipPath, membershipsPath, recoveryLogExportPath, sessionPath } from './requests.js';
@@ -92,7 +93,7 @@ const resendAdminCommand = async ({ id = '' } = {}) => {
 
     await apiPost(adminsPath, { name, email });
     await refreshOwner();
-    say('Administrator invitation sent.');
+    say(`Administrator invitation queued for ${invitationDestination()}.`);
 };
 
 const removeAdminCommand = ({ id = '' } = {}) => {
@@ -197,7 +198,7 @@ const resendPromotionCommand = async ({ id = '' } = {}) => {
     if (!recipient) return;
 
     await apiPost(`${membershipPath(currentListId(), id)}/admin-invitation/resend`);
-    say('Administrator invitation sent.');
+    say(`Administrator invitation queued for ${invitationDestination()}.`);
 };
 
 const removeCommand = ({ id = '' } = {}) => {
@@ -221,43 +222,21 @@ const bulkRemoveCommand = () => {
         `Remove ${size} recipients from ${name}? Their other memberships stay in place.`, 'bulk-remove', 'Remove selected recipients');
 };
 
-const sendInvitations = async (pending, listId, total, progress = { accepted: 0, failures: [] }) => {
-    const [recipient = false, ...remaining] = pending;
-
-    if (!recipient) return progress;
-
-    const { email = '' } = recipient;
-    const { accepted = 0, failures = [] } = progress;
-
-    say(`Sending invitation ${accepted + failures.length + 1} of ${total}…`, true);
-
-    try {
-        await apiPost(membershipsPath(listId), { email });
-    } catch (error) {
-        const { status = 0, message = '' } = error;
-
-        if (status === 401 || status === 403) throw error;
-
-        const updated = { accepted, failures: [...failures, message] };
-
-        if (status === 429) return updated;
-
-        return sendInvitations(remaining, listId, total, updated);
-    }
-
-    return sendInvitations(remaining, listId, total, { accepted: accepted + 1, failures });
-};
-
 const bulkInviteCommand = async () => {
     const pending = selectedPendingRecipients();
 
     if (!pending.length) throw new Error('Select pending recipients to send invitations.');
 
-    const { accepted = 0, failures: [first = ''] = [] } = await sendInvitations(pending, currentListId(), pending.length);
+    const path = membershipsPath(currentListId());
+    const summary = await sendInvitations(pending, invitationDestination(), ({ email = '' }, position) => {
+        say(`Queuing invitation ${position} of ${pending.length}…`, true);
+
+        return apiPost(path, { email });
+    });
 
     await refreshList('recipients');
     focusListPanel();
-    say(`${accepted} of ${pending.length} invitations accepted by ${deliveryProvider()}.${first ? ` ${first}` : ''}`);
+    say(summary);
 };
 
 const downloadAttachmentCommand = async ({ id = '' } = {}) => {
@@ -299,6 +278,8 @@ const logoutCommand = async () => {
 const dispatchCommand = (action, details = {}) => {
     switch (action) {
         case 'cancel-dialog': return cancelDialogCommand();
+        case 'clear-receipt-search': return searchMessageId();
+        case 'check-bounces': return checkBounces();
         case 'addresses': return addressesCommand();
         case 'new-list': return newListCommand();
         case 'edit-list': return editListCommand();

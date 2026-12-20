@@ -109,8 +109,8 @@ export const createAccessActions = ({
     const resetPassword = async ({ data = {} } = {}) => {
         const { preview_mail: preview = false } = await apiPost(passwordResetPath, data);
         const instructions = preview
-            ? 'If an invited admin has already set a password for this email, open the reset link from the mail preview in the server log.'
-            : 'If an invited admin has already set a password for this email, they’ll receive a password reset link by email.';
+            ? 'If this address belongs to an admin who has set a password, we’ll queue a reset email for preview. Look for the link in the server log.'
+            : 'If this address belongs to an admin who has set a password, we’ll queue a reset email. Check your inbox and junk folder for the link.';
         const content = `<p class="text-slate">${instructions}</p>${ownerPasswordHelp()}<p><a class="${textLink}" href="/">Back to sign in</a></p>`;
 
         publicCard(preview ? 'Check the mail preview' : 'Check your inbox', content, true);
@@ -141,7 +141,8 @@ export const createAccessActions = ({
     const subscribe = async ({ data: { email = '' } = {} } = {}) => {
         await apiPost(subscribePath, { list_id: signupListId, email });
         publicCard('Check your inbox',
-            '<p class="text-slate">If the address is eligible, you’ll receive an email with a link to confirm your subscription.</p>', true);
+            '<p class="text-slate">If your address is eligible, we’ll queue a confirmation email for this list. '
+            + 'Check your inbox and junk folder. If the email is delayed, wait at least an hour before requesting another link.</p>', true);
     };
 
     return { boot, forms: {

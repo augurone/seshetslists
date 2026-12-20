@@ -11,10 +11,12 @@ import { exportBackup, purgeDatabase, restoreBackup } from '../lib/backup.js';
 import { databaseQueries } from '../lib/db.js';
 import { createHandler } from '../lib/handler.js';
 import { deliverQueuedBatch, localMailingQueue, mailingDelayNotice, mailingRetryDelay, mailingTopic, nextBatchDelay, noBatchDelay, runMailingAttempt } from '../lib/mailing-queue.js';
+import { restoreLocalEmails } from '../lib/queued-email.js';
 import { adminSessionToken, readConfig, unsubscribeToken } from '../lib/security.js';
 import { createService } from '../lib/service.js';
 import { restoreBackupFile } from '../public/backup-restore.js';
 import { backupExportPath, backupRestorePath, backupRestoresPath, databasePurgePath, recoveryLogExportPath } from '../public/requests.js';
+import { applyMissingSchema } from '../scripts/setup-db.mjs';
 
 const sender = 'sender@example.test';
 const replyTo = 'reply@example.test';
@@ -43,11 +45,12 @@ const firstRecipient = (message) => {
     return address;
 };
 
-const fixture = async (t, count = 0, { enqueueMailing = localQueuePublisher, deliver = acceptMail } = {}) => {
+const fixture = async (t, count = 0, { enqueueMailing = localQueuePublisher, deliver = acceptMail, preview = false } = {}) => {
     const config = readConfig({
         APP_ORIGIN: 'http://localhost:3000',
         ADMIN_PASSWORD: 'test-owner-password',
         APP_SECRET: 'local-test-only-background-mailing-secret',
+        MAIL_TRANSPORT: preview ? 'preview' : 'smtp',
         MAIL_SENDERS: JSON.stringify({ [sender]: 'test' }),
         MAIL_REPLY_FORWARDERS: JSON.stringify([replyTo])
     });
@@ -65,7 +68,7 @@ const fixture = async (t, count = 0, { enqueueMailing = localQueuePublisher, del
     });
     const { enqueue: publish } = queue;
     const enqueue = enqueueMailing === localQueuePublisher ? publish : enqueueMailing;
-    const handler = createHandler({ database, config, transportFactory, service, enqueueMailing: enqueue });
+    const handler = createHandler({ database, config, service, enqueueMailing: enqueue });
     const { origin = '', password = '' } = config;
     let token = '';
     const post = (action = '', data = {}, { signal = false, bearer = token, requestOrigin = origin, method = 'POST', bodyless = false } = {}) => {
@@ -116,7 +119,7 @@ const fixture = async (t, count = 0, { enqueueMailing = localQueuePublisher, del
         return handler(new Request(url, { headers: bearer ? { Authorization: `Bearer ${bearer}` } : {} }));
     };
 
-    return { config, database, get, post, service, message: { id: randomUUID(), list_id: list, subject: 'Update', body: 'Hello.' } };
+    return { client, config, database, get, post, service, message: { id: randomUUID(), list_id: list, subject: 'Update', body: 'Hello.' } };
 };
 
 const elapseRetry = async (database, id) => {
@@ -196,6 +199,8 @@ test('A quota pause retains waiting deliveries for the background worker', async
     assert.equal(firstRemaining, 1);
     assert.equal(nextBatchDelay(first), mailingRetryDelay);
     assert.equal(firstNotice, mailingDelayNotice + ' The mailbox has reached its sending limit.');
+    const { rows: beforeSmtp = [] } = await database.query('SELECT delivery_id FROM smtp_receipts');
+    assert.deepEqual(beforeSmtp, []);
     await database.query('UPDATE senders SET paused_until = NULL WHERE email = ?1', [sender]);
     assert.ok(nextBatchDelay(await sendBatch(job)) >= mailingRetryDelay - 1);
     await elapseRetry(database, mailingId);
@@ -203,6 +208,93 @@ test('A quota pause retains waiting deliveries for the background worker', async
     const { rows: [delivery = {}] = [] } = await database.query('SELECT status FROM deliveries WHERE mailing_id = ?1', [mailingId]);
     const { status: deliveryStatus = '' } = delivery ?? {};
     assert.equal(deliveryStatus, 'accepted');
+});
+
+test('announcement receipts follow actual SMTP attempts across a retry and skip an ineligible address', async (t) => {
+    let job;
+    let references = [];
+    const { post = false, get = false, message = {}, config = {}, database = {}, service: { sendBatch = false } = {} } = await fixture(t, 2, {
+        enqueueMailing: (value) => { job = value; },
+        deliver(mail) {
+            const { messageId = '' } = mail;
+            references = [...references, messageId];
+
+            if (references.length === 1) throw smtpError('Deferred', { responseCode: 451, response: '451 4.7.1 Try later', command: 'RCPT TO' });
+
+            return { ...acceptMail(mail), response: '250 2.0.0 OK queued as ABC123', messageId };
+        }
+    });
+    const { id = '', list_id: listId = '' } = message;
+    const report = `/api/v1/lists/${listId}/mailings/${id}/deliveries`;
+    assertStatus(await post('create-mailing', message), 202);
+    await database.query("UPDATE recipients SET status = 'pending' WHERE id = (SELECT recipient_id FROM deliveries ORDER BY id DESC LIMIT 1)");
+    assert.equal(nextBatchDelay(await sendBatch(job)), mailingRetryDelay);
+    await sendBatch(job);
+    assert.equal(references.length, 1);
+    await elapseRetry(database, id);
+    await sendBatch(job);
+    await sendBatch(job);
+    assert.equal(references.length, 2);
+    assert.equal(distinctCount(references), 2);
+    references.forEach(reference => assert.match(reference, /^<[^<>]+@example\.test>$/));
+
+    const { deliveries: [first = {}, skipped = {}] = [] } = await (await get(report)).json();
+    const { status = '', attempts = [] } = first;
+    assert.equal(status, 'accepted');
+    assert.deepEqual(skipped, { email: 'member1@example.test', status: 'skipped' });
+    assert.deepEqual(attempts.map(({ message_id: reference = '' }) => reference).toSorted(), references.toSorted());
+    assert.deepEqual(attempts.map(deliveryStatus).toSorted(), ['accepted', 'deferred']);
+    assert.deepEqual(attempts.map(({ smtp_response: reply = '' }) => reply).toSorted(), ['250 2.0.0 queued as ABC123', '451 4.7.1']);
+
+    const account = { id: randomUUID(), session_version: randomUUID() };
+    const { id: adminId = '', session_version: version = '' } = account;
+    await database.query(`INSERT INTO admin_accounts (id, email, name, password_hash, session_version)
+        VALUES (?, 'manager@example.test', 'Manager', 'test', ?)`, [adminId, version]);
+    assertStatus(await post('save-list-team', { id: listId, coadmins: [adminId] }), 200);
+    const managerReport = await get(report, {}, adminSessionToken(config, account));
+    assertStatus(managerReport, 200);
+    assert.deepEqual(await managerReport.json(), { deliveries: [{ email: 'member0@example.test', status: 'accepted' }, skipped] });
+});
+
+test('an interrupted SMTP receipt write leaves the announcement outcome unknown without resubmitting', async (t) => {
+    let job;
+    let submissions = 0;
+    const { post = false, message = {}, database = {}, service: { sendBatch = false } = {} } = await fixture(t, 1, {
+        enqueueMailing: (value) => { job = value; },
+        deliver(mail) {
+            submissions += 1;
+
+            return acceptMail(mail);
+        }
+    });
+    assertStatus(await post('create-mailing', message), 202);
+    await database.query(`CREATE TRIGGER lose_receipt BEFORE UPDATE OF status ON smtp_receipts
+        WHEN NEW.status = 'accepted' BEGIN SELECT RAISE(ABORT, 'Receipt write failed'); END`);
+    const result = await sendBatch(job);
+    assert.equal(nextBatchDelay(result), noBatchDelay);
+    await sendBatch(job);
+    assert.equal(submissions, 1);
+    const { rows = [] } = await database.query(`SELECT d.status AS delivery, s.status AS receipt, s.message_id IS NOT NULL AS identified
+        FROM deliveries d JOIN smtp_receipts s ON s.delivery_id = d.id`);
+    assert.deepEqual(rows, [{ delivery: 'unknown', receipt: 'unknown', identified: 1 }]);
+});
+
+test('an announcement preview has no SMTP confirmation or outgoing Message-ID', async (t) => {
+    let job;
+    let sent = {};
+    const { post = false, message = {}, database = {}, service: { sendBatch = false } = {} } = await fixture(t, 1, {
+        preview: true, enqueueMailing: (value) => { job = value; },
+        deliver(mail) {
+            sent = mail;
+
+            return { ...acceptMail(mail), response: '250 2.0.0 simulated', messageId: '<preview@example.test>' };
+        }
+    });
+    assertStatus(await post('create-mailing', message), 202);
+    await sendBatch(job);
+    assert.equal(Object.hasOwn(sent, 'messageId'), false);
+    const { rows = [] } = await database.query('SELECT status, smtp_response IS NULL AND message_id IS NULL AS preview_only FROM smtp_receipts');
+    assert.deepEqual(rows, [{ status: 'preview', preview_only: 1 }]);
 });
 
 test('An old job cannot send deliveries from a restored backup', async (t) => {
@@ -265,6 +357,32 @@ test('SMTP connection setup failures defer, but unknown outcomes pause the rest 
     await sendBatch(resumed);
     const { rows = [] } = await database.query('SELECT status FROM deliveries WHERE mailing_id = ?1 ORDER BY status', [mailingId]);
     assert.deepEqual(rows.map(deliveryStatus), ['accepted', 'accepted', 'unknown']);
+});
+
+test('removing a recipient preserves the current SMTP claim even when the batch lease expires first', async (t) => {
+    let job;
+    const owner = { role: 'owner', primary: true };
+    const { post = false, message = {}, database = {}, service = {} } = await fixture(t, 2, {
+        enqueueMailing: (value) => { job = value; }
+    });
+    const { list_id: list = '' } = message;
+    assertStatus(await post('create-mailing', message), 202);
+    const { rows: [{ id = 0, recipient_id: member = '' } = {}] = [] } = await database.query('SELECT id, recipient_id FROM deliveries ORDER BY id LIMIT 1');
+    await database.query("UPDATE mailings SET lease_id = 'previous', lease_until = unixepoch() - 1");
+    await database.query("UPDATE deliveries SET status = 'sending' WHERE id = ?", [id]);
+    await database.query(`INSERT INTO smtp_receipts (kind, delivery_id, sender_email, retry, message_id, attempted_at)
+        VALUES ('announcement', ?, ?, 0, '<pending@example.test>', unixepoch() - 101)`, [id, sender]);
+    await service.removeRecipient({ list_id: list, id: member }, owner);
+    await assert.rejects(service.deleteList({ id: list }, owner), { status: 409 });
+    await assert.rejects(purgeDatabase(database), { status: 409 });
+
+    await database.query('UPDATE smtp_receipts SET attempted_at = unixepoch() - 121');
+    const { remaining = 0, notice = '' } = await service.sendBatch(job);
+    assert.equal(remaining, 1);
+    assert.match(notice, /delivery outcome is unknown/);
+    const { rows = [] } = await database.query('SELECT status, message_id FROM smtp_receipts');
+    assert.deepEqual(rows, [{ status: 'unknown', message_id: '<pending@example.test>' }]);
+    assert.deepEqual(await service.deleteList({ id: list }, owner), { removed: 1 });
 });
 
 test('An abandoned in-flight delivery pauses the remaining deliveries', async (t) => {
@@ -347,6 +465,209 @@ test('A deferred batch publishes a new message with its own retention window', a
     } = {}) => topic === mailingTopic && delaySeconds === mailingRetryDelay && publishedJobId === jobId));
 });
 
+test('recipient quota after DATA leaves later batches moving and retries only the affected addresses once', async (t) => {
+    let job;
+    let attempted = [];
+    const first = 'member0@example.test';
+    const second = 'member1@example.test';
+    const { post = false, message = {}, database = {}, service: { sendBatch = false } = {} } = await fixture(t, 17, {
+        enqueueMailing: (value) => { job = value; },
+        deliver(mail) {
+            const address = firstRecipient(mail);
+            attempted = [...attempted, address];
+
+            if (address === first || (address === second && attempted.length === 2)) {
+                throw smtpError('Recipient over quota', { command: 'DATA', responseCode: 452, response: '452 4.2.2 Recipient quota exceeded' });
+            }
+
+            return acceptMail(mail);
+        }
+    });
+    assertStatus(await post('create-mailing', message), 202);
+    assert.equal(nextBatchDelay(await sendBatch(job)), 1);
+    assert.equal(attempted.length, 15);
+    const delayed = await sendBatch(job);
+    assert.equal(distinctCount(attempted), 17);
+    assert.ok(nextBatchDelay(delayed) >= mailingRetryDelay - 2);
+    assert.ok(nextBatchDelay(await sendBatch(job)) > 0);
+    assert.equal(attempted.length, 17);
+    const { rows: paused = [] } = await database.query('SELECT email FROM senders WHERE paused_until IS NOT NULL');
+    assert.deepEqual(paused, []);
+
+    await database.query('UPDATE delivery_retries SET retry_at = unixepoch() - 1');
+    assert.equal(nextBatchDelay(await sendBatch(job)), noBatchDelay);
+    await sendBatch(job);
+    assert.deepEqual(attempted.slice(17), [first, second]);
+    const { rows = [] } = await database.query(`SELECT s.status, s.retry, s.message_id FROM smtp_receipts s
+        JOIN deliveries d ON d.id = s.delivery_id WHERE d.id IN (SELECT id FROM deliveries ORDER BY id LIMIT 2) ORDER BY s.id`);
+    assert.deepEqual(rows.map(deliveryStatus), ['deferred', 'deferred', 'failed', 'accepted']);
+    assert.deepEqual(rows.map(({ retry = 0 }) => retry), [0, 0, 1, 1]);
+    assert.equal(distinctCount(rows.map(({ message_id: id = '' }) => id)), 4);
+    const { rows: totals = [] } = await database.query('SELECT status, count(*) AS total FROM deliveries GROUP BY status ORDER BY status');
+    assert.deepEqual(totals, [{ status: 'accepted', total: 16 }, { status: 'failed', total: 1 }]);
+});
+
+test('recipient-specific refusals leave the rest of the list moving regardless of reply wording', async (t) => {
+    let job;
+    let attempted = [];
+    const refusals = new Map([
+        ['member0@example.test', ['RCPT TO', '452 4.2.2 Mailbox full']],
+        ['member1@example.test', ['DATA', '452 4.2.2 User over quota']],
+        ['member2@example.test', ['RCPT TO', '450 4.1.1 Recipient address rejected: try again later']],
+        ['member3@example.test', ['DATA', '552 5.2.2 Mailbox full']],
+        ['member4@example.test', ['RCPT TO', '452 Mailbox full']],
+        ['member5@example.test', ['DATA', '452 Recipient is over quota']],
+        ['member6@example.test', ['DATA', '550 No such user here']]
+    ]);
+    const { post = false, message = {}, database = {}, service: { sendBatch = false } = {} } = await fixture(t, 8, {
+        enqueueMailing: (value) => { job = value; },
+        deliver(mail) {
+            const address = firstRecipient(mail);
+            attempted = [...attempted, address];
+            const [command = '', response = ''] = refusals.get(address) ?? [];
+
+            if (response) throw smtpError('Refused', { command, response, responseCode: Number(response.slice(0, 3)) });
+
+            return acceptMail(mail);
+        }
+    });
+    assertStatus(await post('create-mailing', message), 202);
+    const initial = await sendBatch(job);
+    assert.equal(distinctCount(attempted), 8);
+    assert.ok(nextBatchDelay(initial) >= mailingRetryDelay - 2);
+    await database.query('UPDATE delivery_retries SET retry_at = unixepoch() - 1');
+    await Promise.all([sendBatch(job), sendBatch(job)]);
+    await sendBatch(job);
+    assert.deepEqual(attempted.slice(8), ['member0@example.test', 'member1@example.test', 'member2@example.test', 'member4@example.test', 'member5@example.test']);
+    const { rows = [] } = await database.query('SELECT status FROM deliveries ORDER BY id');
+    assert.deepEqual(rows.map(deliveryStatus), [...Array.from(refusals, () => 'failed'), 'accepted']);
+});
+
+test('a local restart exposes Resume for a deferred announcement without resetting its retry budget', async (t) => {
+    let job;
+    let attempts = 0;
+    const { post = false, get = false, message = {}, database = {}, service: { sendBatch = false } = {} } = await fixture(t, 1, {
+        enqueueMailing: (value) => { job = value; },
+        deliver() {
+            attempts += 1;
+            throw smtpError('Deferred', { command: 'RCPT TO', responseCode: 450, response: '450 4.1.1 Mailbox unavailable' });
+        }
+    });
+    const { id = '', list_id: listId = '' } = message;
+    assertStatus(await post('create-mailing', message), 202);
+    assert.ok(nextBatchDelay(await sendBatch(job)) > 0);
+    await restoreLocalEmails(database, { enqueue: () => assert.fail('Announcements require manual resume after a local restart.') });
+    const detail = await get(`/api/v1/lists/${listId}/mailings/${id}`, { summary: '1' });
+    const { state = '', remaining = 0 } = await detail.json();
+    assert.deepEqual([state, remaining], ['paused', 1]);
+    assertStatus(await post('resume-mailing', { id }), 202);
+    assert.ok(nextBatchDelay(await sendBatch(job)) > 0);
+    assert.equal(attempts, 1);
+    await database.query('UPDATE delivery_retries SET retry_at = unixepoch() - 1');
+    assert.equal(nextBatchDelay(await sendBatch(job)), noBatchDelay);
+    await sendBatch(job);
+    assert.equal(attempts, 2);
+});
+
+test('Activity clears the wait only when the last deferred recipient is skipped', async (t) => {
+    let job;
+    let attempts = 0;
+    const { post = false, get = false, message = {}, database = {}, service: { sendBatch = false } = {} } = await fixture(t, 2, {
+        enqueueMailing: (value) => { job = value; },
+        deliver() {
+            attempts += 1;
+            throw smtpError('Deferred', { command: 'DATA', responseCode: 452, response: '452 4.2.2 Recipient quota exceeded' });
+        }
+    });
+    const { id = '', list_id = '' } = message;
+    const summary = async () => (await get(`/api/v1/lists/${list_id}/mailings/${id}`, { summary: '1' })).json();
+    assertStatus(await post('create-mailing', message), 202);
+    await sendBatch(job);
+    const { rows: [{ recipient_id: first = '' } = {}, { recipient_id: last = '' } = {}] = [] }
+        = await database.query('SELECT recipient_id FROM deliveries ORDER BY id');
+    assertStatus(await post('set-recipient-active', { list_id, id: first, active: false }), 200);
+    const { remaining = 0, notice = '' } = await summary();
+    assert.equal(remaining, 1);
+    assert.match(notice, /Waiting to retry/);
+    assertStatus(await post('remove-recipient', { list_id, id: last }), 200);
+    const { state = '', notice: finalNotice = '', skipped = 0 } = await summary();
+    assert.deepEqual([state, finalNotice, skipped], ['completed', '', 2]);
+    assert.equal(nextBatchDelay(await sendBatch(job)), noBatchDelay);
+    assert.equal(attempts, 2);
+    const { rows = [] } = await database.query('SELECT delivery_id FROM delivery_retries');
+    assert.deepEqual(rows, []);
+    const { rows: receipts = [] } = await database.query('SELECT status FROM smtp_receipts');
+    assert.deepEqual(receipts.map(deliveryStatus), ['deferred', 'deferred']);
+});
+
+test('progress on a recipient retry cannot grant a second retry to a different delivery', async (t) => {
+    let job;
+    let attempted = [];
+    const first = 'member0@example.test';
+    const second = 'member1@example.test';
+    const { post = false, message = {}, database = {}, service: { sendBatch = false } = {} } = await fixture(t, 3, {
+        enqueueMailing: (value) => { job = value; },
+        deliver(mail) {
+            const address = firstRecipient(mail);
+            attempted = [...attempted, address];
+
+            if (attempted.length === 1) throw smtpError('Full', { command: 'DATA', responseCode: 452, response: '452 4.2.2 Recipient quota exceeded' });
+
+            if (address === second) throw smtpError('Relay unavailable', { command: 'DATA', responseCode: 451, response: '451 4.3.0 Try later' });
+
+            return acceptMail(mail);
+        }
+    });
+    const { id = '' } = message;
+    assertStatus(await post('create-mailing', message), 202);
+    assert.equal(nextBatchDelay(await sendBatch(job)), mailingRetryDelay);
+    assert.deepEqual(attempted, [first, second]);
+    await database.query('UPDATE delivery_retries SET retry_at = unixepoch() - 1 WHERE retry_at > 0');
+    await elapseRetry(database, id);
+    const stopped = await sendBatch(job);
+    assert.equal(nextBatchDelay(stopped), noBatchDelay);
+    const { notice = '' } = stopped;
+    assert.match(notice, /Automatic retry stopped/);
+    await elapseRetry(database, id);
+    await sendBatch(job);
+    assert.deepEqual(attempted, [first, second, first, second]);
+    const { rows = [] } = await database.query('SELECT retry FROM smtp_receipts ORDER BY id');
+    assert.deepEqual(rows, [{ retry: 0 }, { retry: 0 }, { retry: 1 }, { retry: 1 }]);
+});
+
+test('a sender quota on a recipient retry pauses the sender without granting a third attempt', async (t) => {
+    let job;
+    let attempts = 0;
+    const { post = false, message = {}, database = {}, service: { sendBatch = false } = {} } = await fixture(t, 2, {
+        enqueueMailing: (value) => { job = value; },
+        deliver(mail) {
+            attempts += 1;
+
+            if (attempts === 4) throw smtpError('Sender limit', { command: 'DATA', responseCode: 452, response: '452 4.5.3 Sender quota exceeded' });
+
+            if (attempts > 2) return acceptMail(mail);
+
+            throw smtpError('Recipient limit', { command: 'RCPT TO', responseCode: 452, response: '452 4.2.2 Quota exceeded' });
+        }
+    });
+    const { id = '' } = message;
+    assertStatus(await post('create-mailing', message), 202);
+    await sendBatch(job);
+    assert.equal(attempts, 2);
+    await database.query('UPDATE delivery_retries SET retry_at = unixepoch() - 1');
+    const stopped = await sendBatch(job);
+    assert.equal(nextBatchDelay(stopped), noBatchDelay);
+    const { rows = [] } = await database.query('SELECT email FROM senders WHERE paused_until > unixepoch()');
+    assert.deepEqual(rows, [{ email: sender }]);
+    await database.query('UPDATE senders SET paused_until = NULL');
+    await elapseRetry(database, id);
+    await sendBatch(job);
+    assert.equal(attempts, 4);
+    assertStatus(await post('resume-mailing', { id }), 202);
+    await sendBatch(job);
+    assert.equal(attempts, 5);
+});
+
 test('An SMTP deferral gets one automatic attempt after 60 minutes', async (t) => {
     let job;
     let attempts = 0;
@@ -370,6 +691,152 @@ test('An SMTP deferral gets one automatic attempt after 60 minutes', async (t) =
     assert.equal(pausedRemaining, 2);
     assert.equal(nextBatchDelay(await sendBatch(job)), noBatchDelay);
     assert.equal(attempts, 2);
+});
+
+[['a rolling quota wait', true], ['pausing the previously deferred recipient', false]].forEach(([scenario = '', quota = false]) => {
+    test(`the next recipient gets one SMTP retry after ${scenario}`, async (t) => {
+        const first = 'member0@example.test';
+        const second = 'member1@example.test';
+        let job;
+        let attempted = [];
+        const { post = false, message = {}, database = {}, service: { sendBatch = false } = {} } = await fixture(t, 3, {
+            enqueueMailing: (value) => { job = value; },
+            deliver(mail) {
+                const address = firstRecipient(mail);
+                attempted = [...attempted, address];
+
+                if (quota && address === first) return acceptMail(mail);
+
+                throw smtpError('Try later', { responseCode: 451, command: 'DATA', response: '451 4.3.0 Try again later' });
+            }
+        });
+        const { id = '', list_id = '' } = message;
+
+        if (quota) await database.query(`WITH RECURSIVE slots(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM slots WHERE n < 92)
+            INSERT INTO smtp_attempts (sender_email) SELECT ? FROM slots`, [sender]);
+
+        assertStatus(await post('create-mailing', message), 202);
+        assert.equal(nextBatchDelay(await sendBatch(job)), mailingRetryDelay);
+        assert.deepEqual(attempted, [first]);
+
+        if (!quota) {
+            const { rows: [{ recipient_id: member = '' } = {}] = [] } = await database.query('SELECT recipient_id FROM deliveries ORDER BY id LIMIT 1');
+            assertStatus(await post('set-recipient-active', { list_id, id: member, active: false }), 200);
+        }
+
+        await database.query('UPDATE smtp_attempts SET attempted_at = unixepoch() - 3601');
+        await elapseRetry(database, id);
+        assert.equal(nextBatchDelay(await sendBatch(job)), mailingRetryDelay);
+        assert.ok(nextBatchDelay(await sendBatch(job)) >= mailingRetryDelay - 1);
+        assert.deepEqual(attempted, [first, second]);
+        await elapseRetry(database, id);
+        const stopped = await sendBatch(job);
+        const { notice = '', remaining = 0 } = stopped;
+        assert.match(notice, /Automatic retry stopped/);
+        assert.equal(remaining, 2);
+        assert.equal(nextBatchDelay(stopped), noBatchDelay);
+        assert.equal(nextBatchDelay(await sendBatch(job)), noBatchDelay);
+        assert.deepEqual(attempted, [first, second, second]);
+        const { rows = [] } = await database.query('SELECT retry FROM smtp_receipts ORDER BY id');
+        assert.deepEqual(rows, [{ retry: 0 }, { retry: 0 }, { retry: 1 }]);
+    });
+});
+
+['available', 'blocked', 'deferred again'].forEach((outcome) => {
+    test(`a sender pause before an SMTP retry has a bounded wait when the sender is ${outcome}`, async (t) => {
+        let job;
+        let attempted = [];
+        const { post = false, database = {}, message = {}, service: { sendBatch = false } = {} } = await fixture(t, 2, {
+            enqueueMailing: (value) => { job = value; },
+            deliver(mail) {
+                attempted = [...attempted, firstRecipient(mail)];
+
+                if (attempted.length === 1 || outcome === 'deferred again') throw smtpError('Try later', { responseCode: 451, command: 'DATA' });
+
+                return acceptMail(mail);
+            }
+        });
+        const { id = '' } = message;
+        assertStatus(await post('create-mailing', message), 202);
+        assert.equal(nextBatchDelay(await sendBatch(job)), mailingRetryDelay);
+        await database.query('UPDATE senders SET paused_until = unixepoch() + 900');
+        await elapseRetry(database, id);
+        assert.equal(nextBatchDelay(await sendBatch(job)), mailingRetryDelay);
+
+        if (outcome !== 'blocked') await database.query('UPDATE senders SET paused_until = NULL');
+
+        await sendBatch(job);
+        const first = 'member0@example.test';
+        assert.deepEqual(attempted, [first]);
+        await elapseRetry(database, id);
+        const result = await sendBatch(job);
+        assert.equal(nextBatchDelay(result), noBatchDelay);
+        await sendBatch(job);
+        const retried = outcome === 'blocked' ? [first] : [first, first];
+        assert.deepEqual(attempted, outcome === 'available' ? [...retried, 'member1@example.test'] : retried);
+        const { remaining = 0 } = result;
+        assert.equal(remaining, outcome === 'available' ? 0 : 2);
+    });
+});
+
+test('a permanent address refusal at DATA or RCPT does not stop later deliveries', async (t) => {
+    let job;
+    let attempted = [];
+    const { post = false, message = {}, database = {}, service: { sendBatch = false } = {} } = await fixture(t, 4, {
+        enqueueMailing: (value) => { job = value; },
+        deliver(mail) {
+            attempted = [...attempted, firstRecipient(mail)];
+            const command = attempted.length === 1 ? 'DATA' : 'RCPT TO';
+
+            if (attempted.length % 2) throw smtpError('No such user', { command, responseCode: 550, response: '550 5.1.1 No such user' });
+
+            return acceptMail(mail);
+        }
+    });
+    assertStatus(await post('create-mailing', message), 202);
+    assert.equal(nextBatchDelay(await sendBatch(job)), noBatchDelay);
+    await sendBatch(job);
+    assert.equal(attempted.length, 4);
+    assert.equal(distinctCount(attempted), 4);
+    const { rows = [] } = await database.query('SELECT status FROM deliveries ORDER BY id');
+    assert.deepEqual(rows.map(deliveryStatus), ['failed', 'accepted', 'failed', 'accepted']);
+    const { rows: receipts = [] } = await database.query('SELECT status, smtp_response, message_id FROM smtp_receipts ORDER BY id');
+    assert.deepEqual(receipts.map(deliveryStatus), rows.map(deliveryStatus));
+    assert.equal(distinctCount(receipts.map(({ message_id: id = '' }) => id)), 4);
+    assert.deepEqual(receipts.map(({ smtp_response: response = '' }) => response ?? ''), ['550 5.1.1', '', '550 5.1.1', '']);
+});
+
+test('a sender refusal leaves every unsent address available for manual resume', async (t) => {
+    let job;
+    let attempts = 0;
+    let delivered = [];
+    const { post = false, message = {}, database = {}, service: { sendBatch = false } = {} } = await fixture(t, 3, {
+        enqueueMailing: (value) => { job = value; },
+        deliver(mail) {
+            attempts += 1;
+
+            if (attempts === 1) throw smtpError('Sender refused', { command: 'MAIL FROM', responseCode: 550, response: '550 5.1.8 Bad sender system address' });
+
+            delivered = [...delivered, firstRecipient(mail)];
+
+            return acceptMail(mail);
+        }
+    });
+    const { id = '' } = message;
+    assertStatus(await post('create-mailing', message), 202);
+    const paused = await sendBatch(job);
+    const { remaining = 0, notice = '' } = paused;
+    assert.equal(remaining, 3);
+    assert.match(notice, /sending address/);
+    assert.equal(nextBatchDelay(paused), noBatchDelay);
+    await sendBatch(job);
+    assert.equal(attempts, 1);
+    assertStatus(await post('resume-mailing', { id }), 202);
+    await sendBatch(job);
+    await sendBatch(job);
+    assert.deepEqual(delivered, ['member0@example.test', 'member1@example.test', 'member2@example.test']);
+    const { rows = [] } = await database.query('SELECT status, retry FROM smtp_receipts ORDER BY id');
+    assert.deepEqual(rows.map(({ status = '', retry = 0 }) => [status, retry]), [['failed', 0], ['accepted', 1], ['accepted', 0], ['accepted', 0]]);
 });
 
 test('A recipient rejection removes only that delivery while a policy refusal pauses the mailing', async (t) => {
@@ -478,6 +945,108 @@ test('v1 Resume enforces list permissions and keeps the existing retry behavior 
     assert.equal(nextBatchDelay(await sendBatch(original)), noBatchDelay);
     assert.equal(nextBatchDelay(await sendBatch(resumed)), mailingRetryDelay);
     assert.equal(attempts, 2);
+});
+
+test('upgrading without SMTP receipts pauses legacy waits and leaves untouched mailings queued', async (t) => {
+    let jobs = [];
+    let attempts = 0;
+    const { client = {}, database = {}, get = false, post = false, message = {}, service: { sendBatch = false } = {} } = await fixture(t, 2, {
+        enqueueMailing: (job) => { jobs = [...jobs, job]; },
+        deliver(mail) {
+            attempts += 1;
+
+            return acceptMail(mail);
+        }
+    });
+    const { id = '', list_id: listId = '' } = message;
+    assertStatus(await post('create-mailing', message), 202);
+    assertStatus(await post('create-mailing', { ...message, id: randomUUID() }), 202);
+    const [waiting = {}, fresh = {}] = jobs;
+    // The base release recorded a sender slot and a mailing-wide retry flag,
+    // but no receipt identifying the recipient of the previous submission.
+    await client.executeMultiple('DROP TRIGGER skip_delivery_retry; DROP TABLE delivery_retries; DROP TABLE smtp_receipts;');
+    await database.query('INSERT INTO smtp_attempts (sender_email) VALUES (?)', [sender]);
+    await database.query('UPDATE mailing_job_initiators SET retried = 1, retry_at = unixepoch() - 1 WHERE mailing_id = ?', [id]);
+    await applyMissingSchema(client, schema);
+    assert.deepEqual(await applyMissingSchema(client, schema), []);
+    assert.equal(nextBatchDelay(await sendBatch(waiting)), noBatchDelay);
+    assert.equal(attempts, 0);
+    const detail = await get(`/api/v1/lists/${listId}/mailings/${id}`, { summary: '1' });
+    const { state = '', notice = '', remaining = 0 } = await detail.json();
+    assert.deepEqual([state, remaining], ['paused', 2]);
+    assert.match(notice, /review/i);
+    await sendBatch(fresh);
+    assert.equal(attempts, 2);
+    assertStatus(await post('resume-mailing', { id }), 202);
+    await sendBatch(waiting);
+    assert.equal(attempts, 2);
+    await sendBatch(jobs.at(-1));
+    assert.equal(attempts, 4);
+});
+
+test('an upgrade with SMTP receipts preserves the first attempt of an already deferred mailing', async (t) => {
+    let job;
+    let attempts = 0;
+    const { client = {}, database = {}, post = false, message = {}, service: { sendBatch = false } = {} } = await fixture(t, 2, {
+        enqueueMailing: (value) => { job = value; },
+        deliver() {
+            attempts += 1;
+            throw smtpError('Deferred', { responseCode: 451, command: 'DATA' });
+        }
+    });
+    const { id = '' } = message;
+    assertStatus(await post('create-mailing', message), 202);
+    assert.equal(nextBatchDelay(await sendBatch(job)), mailingRetryDelay);
+    // The old schema only recorded the mailing-wide wait and SMTP receipt.
+    await database.query('DROP TRIGGER skip_delivery_retry');
+    await database.query('DROP TABLE delivery_retries');
+    assert.deepEqual(await applyMissingSchema(client, schema), ['delivery_retries', 'skip_delivery_retry']);
+    assert.deepEqual(await applyMissingSchema(client, schema), []);
+    await elapseRetry(database, id);
+    assert.equal(nextBatchDelay(await sendBatch(job)), noBatchDelay);
+    await elapseRetry(database, id);
+    await sendBatch(job);
+    assert.equal(attempts, 2);
+});
+
+test('a batch rollback after the second SMTP receipt cannot reopen automatic retries', async (t) => {
+    let job;
+    let attempted = [];
+    const { post = false, get = false, message = {}, database = {}, service: { sendBatch = false, noteQueueFailure = false } = {} } = await fixture(t, 2, {
+        enqueueMailing: (value) => { job = value; },
+        deliver(mail) {
+            attempted = [...attempted, firstRecipient(mail)];
+
+            if (attempted.length <= 2) throw smtpError('Deferred', { responseCode: 451, command: 'DATA', response: '451 4.3.0 Try later' });
+
+            return acceptMail(mail);
+        }
+    });
+    const { id = '' } = message;
+    assertStatus(await post('create-mailing', message), 202);
+    assert.equal(nextBatchDelay(await sendBatch(job)), mailingRetryDelay);
+    await elapseRetry(database, id);
+    await database.query(`CREATE TRIGGER fail_finalization BEFORE UPDATE OF notice ON mailings
+    WHEN NEW.lease_id IS NULL AND NEW.notice LIKE '%Automatic retry stopped%'
+    BEGIN SELECT RAISE(ABORT, 'finalization failed'); END`);
+    await runMailingAttempt(job, 1, () => sendBatch(job), noteQueueFailure);
+    await database.query('DROP TRIGGER fail_finalization');
+    await sendBatch(job);
+    const first = 'member0@example.test';
+    assert.deepEqual(attempted, [first, first]);
+    const { rows: [{ notice = '' } = {}] = [] } = await database.query('SELECT notice FROM mailings WHERE id = ?', [id]);
+    assert.match(notice, /Automatic retry stopped/);
+    const { rows = [] } = await database.query('SELECT message_id, retry FROM smtp_receipts ORDER BY id');
+    assert.deepEqual(rows.map(({ retry = 0 }) => retry), [0, 1]);
+    const [{ message_id: initial = '' } = {}, { message_id: reference = '' } = {}] = rows;
+    assert.notEqual(initial, reference);
+    const { events = [] } = await (await get('/api/v1/smtp-receipts', { message_id: reference })).json();
+    const [{ status = '', detail = '', retry: repeated = false, smtp_response: reply = '' } = {}] = events;
+    assert.deepEqual([status, repeated, reply], ['failed', true, '451 4.3.0']);
+    assert.match(detail, /Automatic retry stopped/);
+    assertStatus(await post('resume-mailing', { id }), 202);
+    await sendBatch(job);
+    assert.deepEqual(attempted, [first, first, first, 'member1@example.test']);
 });
 
 test('A finalization rollback releases its lease and the queue waits for a persisted pause before stopping', async (t) => {
@@ -1068,7 +1637,7 @@ test('The event publisher retries the configured audience and finds the archived
     });
     const service = createService(database, publisherConfig, transportFactory);
     const handler = createHandler({
-        database, config: publisherConfig, transportFactory, service,
+        database, config: publisherConfig, service,
         enqueueMailing(job) {
             jobs = [...jobs, job];
 
@@ -1311,4 +1880,36 @@ test('v1 archive pages through legacy mailings and keeps attachment and delivery
     assertStatus(await get(url, {}, bearer), 403);
     assertStatus(await post('save-list-team', { id: listId, coadmins: [adminId] }), 200);
     assertStatus(await get(collection, {}, bearer), 200);
+});
+
+test('an unsubscribe during SMTP cannot leave a detached delivery pending after a temporary refusal', async (t) => {
+    let job;
+    let calls = 0;
+    const { promise: started = false, resolve: signal = false } = Promise.withResolvers();
+    const { promise: waiting = false, resolve: release = false } = Promise.withResolvers();
+    const { post = false, message = {}, database = {}, service: { sendBatch = false } = {} } = await fixture(t, 2, {
+        enqueueMailing: (value) => { job = value; },
+        async deliver(mail) {
+            calls += 1;
+
+            if (calls > 1) return acceptMail(mail);
+
+            const { headers: { 'List-Unsubscribe': link = '' } = {} } = mail;
+            const { searchParams = new URLSearchParams() } = new URL(link.slice(1, -1));
+            signal(searchParams.get('token'));
+            await waiting;
+            throw smtpError('Try later', { responseCode: 451, command: 'RCPT TO' });
+        }
+    });
+    assertStatus(await post('create-mailing', message), 202);
+    const sent = sendBatch(job);
+    const token = await started;
+    assertStatus(await post('unsubscribe', { token, scope: 'list' }), 200);
+    release();
+    const outcome = await sent;
+    const { rows = [] } = await database.query('SELECT status FROM deliveries ORDER BY id');
+    assert.deepEqual(rows.map(deliveryStatus), ['skipped', 'accepted']);
+    assert.equal(nextBatchDelay(outcome), noBatchDelay);
+    await sendBatch(job);
+    assert.equal(calls, 2);
 });

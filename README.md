@@ -110,12 +110,13 @@ If you already have `DREAMHOST_SENDERS` and `DREAMHOST_REPLY_FORWARDERS`, copy t
 
 ### Invite recipients and manage sending
 
-- **Add recipient** sends an invitation that gives the recipient up to seven days to confirm. **Import emails** accepts comma- or newline-separated addresses and creates pending memberships. Select pending recipients and choose **Send invitations** to invite them.
+- **Add recipient** queues an invitation that gives the recipient up to seven days to confirm. **Import emails** accepts comma- or newline-separated addresses and creates pending memberships. Select pending recipients and choose **Send invitations** to invite them.
 - Use the **Approve membership** checkmark in the list’s **Recipients** tab when the recipient has already given you permission to add them. The primary owner and co-owner can approve pending imports, invitations, and public signups. Approval uses the same membership record and sends no email. Any existing confirmation link becomes a read-only **Subscription approved by admin** page. The invitation’s unsubscribe link continues to work.
-- Public signups are off by default. To open a list, enable **Allow public signups** and use **Signup link & QR** to copy its form URL or download the QR as a PNG. Public signup sends a confirmation email. Unconfirmed public signups release their spot seven days after their latest invitation. Turning signups off closes the form, including for existing QR codes.
+- Public signups are off by default. To open a list, enable **Allow public signups** and use **Signup link & QR** to copy its form URL or download the QR as a PNG. Public signup queues a confirmation email. Unconfirmed public signups release their spot seven days after their latest invitation. Turning signups off closes the form, including for existing QR codes.
 - Turn on **Hide recipient roster** in List settings to restrict recipient details to the list admin, co-admins, and instance owners. Other administrators can still see the list and its aggregate count. Existing lists keep their roster visibility until this setting is enabled.
 - A list has **93 active sending spots**. Additional recipients start with sending off and stay on the roster. Use the **Sending** checkbox to pause or reactivate them. Pausing also skips any waiting deliveries to that recipient. The roster flags when more than 93 are active, and **Review & send** blocks sends to more than 93 confirmed addresses.
-- Each membership is confirmed separately. **Owner → Recipients** links to each list where the address is confirmed. **Remove** and **Remove selected** remove memberships from the current list. A personal unsubscribe link lets a recipient leave one list or delete their address and leave all lists. Mailing totals retain anonymous delivery records.
+- **Owner → Recipients** shows one row per address with separate confirmed and pending lists. Select an address, choose **Add to a list**, then **Send invitations**. The recipient gets a link for the chosen list, even if they just confirmed another one. Confirming the new membership leaves the others unchanged.
+- **Remove** and **Remove selected** remove memberships from the current list. A personal unsubscribe link lets a recipient leave one list or delete their address and leave all lists. Mailing totals retain anonymous delivery records.
 
 ### Compose and check delivery
 
@@ -124,7 +125,41 @@ If you already have `DREAMHOST_SENDERS` and `DREAMHOST_REPLY_FORWARDERS`, copy t
 3. Use **Review & send** to see the formatted message with its inline images, sending address, and Reply-to address. Uncheck anyone you want to skip for this send. Each selected, confirmed recipient gets a separate HTML and plain-text copy. The visible From and To use the list mailbox. Replies go to the list’s Reply-to address. Once the mailing is queued, you can close the tab.
 4. Open the subject in **Activity** to check delivery by recipient, view the original message, or download its images. **Resume sending** queues waiting deliveries if the worker stops. **Create new message from this** reuses the content as a draft. Check the report before resending after an uncertain delivery.
 
-Seshet's Lists budgets up to 93 SMTP attempts per mailbox per rolling hour, including invitations. Your provider’s own quota applies across apps that share the mailbox. Check the sender inbox for bounce notices.
+If the SMTP server rejects an invalid address, **Activity** marks that recipient’s delivery as failed and the mailing continues to the other recipients. If the server accepts a message and later returns a bounce, the notice appears alongside the original SMTP result.
+
+When the relay reports a temporary recipient problem, such as a full mailbox or an unavailable address, the mailing continues to other addresses and retries that recipient once after 60 minutes. A second recipient refusal marks that delivery as failed. A sending mailbox quota limit still pauses all mail from that mailbox. Progress on other addresses never grants an extra automatic retry.
+
+Seshet's Lists budgets up to 93 SMTP attempts per mailbox per rolling hour, across announcements, registrations and administrator emails. Your provider’s own quota applies across apps that share the mailbox.
+
+### Troubleshoot missing confirmation emails
+
+Open **Owner → Registration mail** to check signups, invitations, and resends by time, recipient, list, and sender. **Accepted by SMTP** means the sending server accepted the message. Use the reply code, queue reference, and Message-ID when available to trace a bounce or ask the provider about delivery. The app cannot verify inbox placement.
+
+**Queued** means the request is waiting for a worker. **Retry scheduled** shows the next attempt after a temporary SMTP failure or a mailbox limit. If the sender has reached its hourly limit, the worker checks again in 60 minutes. A wait before SMTP submission has no Message-ID. If the first submission gets a temporary SMTP refusal, the worker retries it once after 60 minutes. Each SMTP attempt has its own row and Message-ID. A permanent refusal or **Unknown** result gets no automatic retry. Check the sender inbox before resending when the result is uncertain.
+
+**Skipped** explains why a request did not create an email. Manual invitations to the same list and address must be at least five minutes apart. A resend also waits for any SMTP attempt in progress. Resending after a link expires creates a new link and leaves the old one expired. Public signups also wait an hour after SMTP acceptance and show the same acknowledgement for already confirmed addresses. Confirmation, removal, unsubscribe or a newer invitation cancels outstanding work for that membership. Invitations to other lists keep their own confirmation links and retry schedules.
+
+The log starts when this version is installed. It omits message bodies, links and raw server replies. Removing a membership hides its address in the log. Deleting the list clears its log. Like the recovery log, registration mail history stays out of backup exports.
+
+### Check for bounces
+
+Open **Owner → Bounces** to see the last successful check for each sending mailbox and any errors. **Check mailboxes** runs the same check on demand. The owner and co-owner can also see delivery notices next to the corresponding attempt in **Registration mail**, **Activity** and **Message-ID search**. A later failure leaves the original SMTP acceptance visible. A missing notice does not confirm delivery.
+
+For automatic checks, set a distinct random `CRON_SECRET` of at least 16 characters in Vercel Production and redeploy. The included [Vercel Cron job](https://vercel.com/docs/cron-jobs/manage-cron-jobs) runs daily during the 15:00 UTC hour. Without the secret, live SMTP installations support manual checks only. Mail preview mode and Vercel Preview deployments never open a mailbox.
+
+The service opens every `MAIL_SENDERS` mailbox read-only over IMAP using its existing password. [DreamHost](https://help.dreamhost.com/hc/en-us/articles/214918038-Email-client-configuration-overview) needs no additional server setting. Keep standard delivery notices intact in **INBOX**. If your filters move them, set `BOUNCE_IMAP_FOLDER` to the same folder on all mailboxes. Messages deleted or converted to plain text before the check may be impossible to match.
+
+The first check starts with the oldest available message. Checks resume from a saved position and handle up to 120 messages per mailbox per run, subject to the time limit. If **More messages to check** appears, run the check again or let the next daily check continue. Messages stay in place with their read flags unchanged.
+
+The app checks the Content-Type header first. It fetches up to 256 KiB of a delivery report and skips ordinary message bodies. It matches the original Message-ID of a single-recipient report to one attempt from that mailbox, including retries. Missing or ambiguous IDs stay unmatched. The check never sends email, changes membership or updates the sending queue. It stores only the notice details and matching references. Raw messages, links and passwords stay out of the report. Bounce history and mailbox positions stay out of backup exports.
+
+### Trace a bounce by Message-ID
+
+1. Find the **original email’s** `Message-ID` in the returned headers. The bounce notice has its own ID. If the notice omits the original headers, check the sender mailbox for a copy of the original message.
+2. Open **Owner → Message-ID search** or choose **Search by Message-ID** in **Registration mail** or an announcement’s **Activity** report. Paste the full `Message-ID: <id@example.org>` header, the bracketed ID or the bare ID.
+3. Check the matching recipient, list, time and SMTP response. Search covers registrations, announcements, administrator invitations and password resets. Select **Announcement** to see that recipient’s attempts for the mailing, newest first.
+
+Each SMTP submission gets its own Message-ID, including a retry. The owner and co-owner can look up previously recorded registration IDs. Earlier announcements have no saved ID to search. Previews and requests that never reached the sending step have no SMTP confirmation. Receipt history stays out of backup exports.
 
 ### Administrators and owners
 
@@ -132,14 +167,14 @@ Seshet's Lists budgets up to 93 SMTP attempts per mailbox per rolling hour, incl
 | --- | --- |
 | Administrator | View lists and their rosters. Duplicate a list into a private copy with an empty roster and history. |
 | Primary list admin or co-admin | Manage that list, its recipients, and its co-admins. Send mail and promote a member. |
-| App owner or co-owner | Manage all lists and admins, including direct membership approval. Access **System Settings**, backups, and the password recovery log. |
+| App owner or co-owner | Manage all lists and admins, including direct membership approval. Access **System Settings**, registration mail, Message-ID search, SMTP attempt history, bounce checks, backups, and the password recovery log. |
 | Primary app owner | Assign one existing admin as co-owner and purge the database. |
 
 An app has one primary owner and at most one co-owner. Keep a working email address for at least one owner. Set `OWNER_EMAIL` for the primary owner's address. A co-owner uses the email address they accepted their admin invitation with.
 
 To promote a member, select one eligible recipient on a list you manage and choose **Promote to admin**. Enter their name to send an invitation to their existing address and assign them to the list as co-admin. They can sign in and manage it after accepting. To invite an admin without assigning a list, use **Owner → Administrators** or promote a recipient from **Owner → Recipients**.
 
-Admins sign in with the email that received their invitation and the password they set. **Reset password** sends a one-time link. In mail preview mode, the invitation and reset links appear in the terminal. Owners can download a JSON record of reset requests from **Owner → Administrators → Download recovery log**.
+Admins sign in with the email that received their invitation and the password they set. **Reset password** queues a one-time link. The worker generates the link at send time so it remains valid for an hour, including after a retry. If the worker is offline, it discards reset requests an hour after the scheduled attempt and administrator invitations after two days. In mail preview mode, the invitation and reset links appear in the terminal. Owners can download a JSON record of reset requests and delivery outcomes from **Owner → Administrators → Download recovery log**.
 
 ### Privacy and access
 
@@ -175,6 +210,8 @@ Use [`.env.example`](.env.example) as the template. `npm run dev` and `vercel de
 | `MAIL_TRANSPORT` | `preview` to print outgoing mail, `smtp` for live delivery. The local template uses `preview`. If unset, the app defaults to `smtp`. |
 | `MAIL_SENDERS`, `MAIL_REPLY_FORWARDERS` | JSON object of sender passwords and JSON array of reply addresses. See [Mail setup](#mail-setup). |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY` | Optional overrides for [SMTP settings](#use-another-smtp-server). |
+| `CRON_SECRET` | Secret for the daily production bounce check. Generate it separately with `openssl rand -hex 32` and keep it in Vercel Production. |
+| `BOUNCE_IMAP_HOST`, `BOUNCE_IMAP_FOLDER` | Secure incoming server on port 993 and folder, defaulting to `imap.dreamhost.com` for DreamHost SMTP and `INBOX`. Set an explicit IMAP host for other providers. |
 
 Use the **Secret** type for `ADMIN_PASSWORD`, `APP_SECRET`, and `MAIL_SENDERS` on Vercel. If you supply a Turso token manually, use **Secret** for `TURSO_AUTH_TOKEN` as well. Use a distinct database URL and token for each environment. [Vercel variable types](https://vercel.com/changelog/environment-variables-now-use-config-and-secret-types)
 
@@ -206,7 +243,9 @@ With Vercel system variables enabled, setup rejects a Turso branch named for the
 
 ### Background mail delivery
 
-Preview and Production use Vercel Queues to run delivery batches. Each delayed batch gets a fresh queue message. Turso tracks deliveries, and the worker checks that the administrator who queued the mailing still manages the list before sending. A quota pause or temporary SMTP deferral gets one automatic retry after 60 minutes. A repeated stall, an unknown delivery outcome, or a permanent SMTP policy refusal pauses the mailing for review in **Activity**. A current list manager can then resume the waiting deliveries. For local development, the running Node.js server processes the same batches after the tab closes. [Vercel Queues](https://vercel.com/docs/queues)
+Preview and Production use one Vercel queue for announcements, recipient registration, administrator invitations and password resets. Each delayed attempt gets a fresh queue message. Turso tracks deliveries, and the worker checks that the administrator who queued the mailing still manages the list before sending. Waiting for a sending slot preserves each recipient’s one automatic retry after a temporary SMTP deferral. A repeated stall, an unknown delivery outcome, or a permanent SMTP policy refusal pauses the mailing for review in **Activity**. A current list manager can then resume the waiting deliveries. For local development, the Node.js server continues processing after the tab closes. When restarted with a local database file, it recovers waiting registrations and account emails. A switch between preview and SMTP cancels those pending emails. [Vercel Queues](https://vercel.com/docs/queues)
+
+After restarting the local server, use **Activity → Resume sending** for unfinished announcements. The server keeps the retry deadlines and leaves completed deliveries alone.
 
 The dashboard links to the latest mailing needing attention on each list you manage. It flags paused mailings and mailings saved more than five minutes ago that are still waiting to be queued. **Resume sending** works through the waiting deliveries. An unknown outcome calls for checking the sending mailbox before deciding whether to send that copy again.
 
