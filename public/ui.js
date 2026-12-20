@@ -71,7 +71,7 @@ export const richText = [
     '[&_h2]:font-display [&_h2]:text-2xl [&_h3]:my-2 [&_h3]:font-display [&_h3]:text-xl [&_ol]:my-2',
     '[&_ol]:list-decimal [&_ol]:ps-6 [&_p+p]:mt-2 [&_ul]:my-2 [&_ul]:list-disc [&_ul]:ps-6'
 ].join(' ');
-export const formatButton = `${quiet} aria-pressed:bg-parchment aria-pressed:text-oxblood`;
+export const formatButton = `${rowControl} ${quietTone} cursor-pointer aria-pressed:bg-parchment aria-pressed:text-oxblood`;
 export const activityRoute = (listId = '', id = '') => `#${listId}/activity${id ? `/${id}` : ''}`;
 export const listRoute = (id = '', view = '') => `#${id}${view === 'activity' || view === 'compose' ? `/${view}` : ''}`;
 export const dashboardLayout = 'grid content-start items-start gap-y-6 pb-14 sm:gap-y-9 lg:grid-cols-[minmax(2rem,1fr)_13rem_2.5rem_minmax(0,60.5rem)_minmax(2rem,1fr)] lg:gap-y-12'.split(' ');
